@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Let the user stop an approved CMD/PowerShell command: `CommandRunner.cancel()` and the existing
+  Stop button now end the running command. Timeouts and cancellation terminate the whole process
+  tree (`taskkill /T /F` on Windows, process group elsewhere) instead of only `cmd.exe`, which left
+  children such as `ping -t` running and holding the output pipes. Cancelled commands are audited
+  as failed with exit code 130.
+- Add `tests/test_command_runner.py` (results, single-use claim, unapproved rows, policy and risk
+  rechecks, fail-closed policy/shell/cwd, timeout, cancel, Stop button). It runs the real runner
+  against POSIX `cmd.exe`/`powershell.exe` shims, so it verifies runner logic on Linux only, not
+  Windows CMD behaviour; the process-tree kill on Windows (`taskkill`) is unverified.
+
+- Fix chat routing that mistook ordinary requests for commands: un-prefixed CMD input now
+  needs command-shaped arguments, so "where is my budget file" and "help me find…" are
+  searches or conversation instead of staged `where`/`help` proposals. `echo`, `set`, `path`,
+  `prompt`, `assoc`, and `ftype` require the `cmd:` prefix.
+- Fix a delete-safety routing bug: typo correction rewrote `move` to `remove`, so "move
+  report.docx to Documents" produced a delete confirmation. Valid command words are never
+  rewritten and destructive verbs are only restored from one-keystroke, same-first-letter slips.
+- Stage `run command whoami` as `whoami` (not `command whoami`) and let multi-line `cmd:`
+  input reach the policy so it is refused with a clear "Blocked" message instead of falling
+  through to the model.
+- Repair two stale `test_core` model-path tests and add `tests/test_command_routing.py`
+  (prose false positives, command shapes, typos, move-vs-delete, blocked staging).
+  Verified on Linux only (Python 3.12, offscreen Qt); Windows execution is not covered here.
+
 - Align Rust memory-sensitive context, output, embedding, and indexing batch
   validation with the supported Python profile; use eight as the bounded
   fallback embedding batch in both implementations.
