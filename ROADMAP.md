@@ -156,13 +156,19 @@ still being validated.
   wording; unmatched phrases remain conversational requests.
 - CMD is reachable from the chat prompt with `cmd: <command>`; “open cmd prompt”
   displays the syntax, a visible **CMD** button inserts the command prefix, and
-  common bare commands such as `dir` are routed directly.
+  bare commands such as `dir`, `ipconfig /all`, `type notes.txt`, or `move a.txt Docs`
+  are routed directly only when they have command-shaped arguments (switches, quoted or
+  path-like values, or one plain word). Sentences that merely start with a CMD word —
+  "where is my budget file", "help me find…", "type up my notes" — stay searches or
+  conversation, and `echo`, `set`, `path`, `prompt`, `assoc`, and `ftype` need `cmd:`.
   Those requests bypass model latency but only stage an auditable, visible
   approval card. Unknown single commands are approval-gated; chained commands,
   shell expansion, destructive terminal deletion, installers, and privileged or
   disk-management operations stay blocked. This is one approved command per
   turn rather than a persistent interactive console. PowerShell keeps its
-  narrower single-cmdlet allowlist. Near-miss corrections cover tested action
+  narrower single-cmdlet allowlist. Near-miss corrections never rewrite valid command words (`move` was once
+  "corrected" to `remove` and reached the delete flow) and restore destructive verbs only
+  from a one-keystroke slip that keeps the first letter. They cover tested action
   words and do not rewrite dotted filenames. The desktop entry point now creates
   and wires the always-on-top robot avatar; the drawing class alone was not
   enough to make it visible in the running app.
