@@ -461,7 +461,15 @@ class PopoverCard(QWidget):
         self.work_finished.emit()
 
     def cancel_request(self) -> None:
-        """Cancel an in-flight model request without blocking the UI thread."""
+        """Stop the running approved command, or cancel an in-flight model request."""
+        if self._command_task is not None and self._command_task.isRunning():
+            # Only stops the command the user already approved; it never approves anything.
+            if self.runner.cancel():
+                self.stop_button.setEnabled(False)
+                self.answer.setPlainText("Stopping the running command…")
+            else:
+                self.answer.setPlainText("The command already finished.")
+            return
         cancel = getattr(self.runtime, "cancel_pending", None)
         if callable(cancel) and cancel():
             self.stop_button.setEnabled(False)
@@ -626,6 +634,7 @@ class PopoverCard(QWidget):
     def _start_next_command(self) -> None:
         if not self._command_queue:
             self._command_task = None
+            self._finish_command_controls()
             self._set_request_controls_enabled(True)
             self.work_finished.emit()
             self._refresh_pending()
@@ -633,6 +642,9 @@ class PopoverCard(QWidget):
         proposal_id = self._command_queue.pop(0)
         task = _CommandTask(self.runner, proposal_id)
         self._command_task = task
+        self.stop_button.setToolTip("Stop the running command")
+        self.stop_button.setEnabled(True)
+        self.stop_button.setVisible(True)
         task.done.connect(self._command_received)
         task.start()
 
@@ -649,9 +661,15 @@ class PopoverCard(QWidget):
         if self._command_queue:
             self._start_next_command()
         else:
+            self._finish_command_controls()
             self._refresh_pending()
             self._set_request_controls_enabled(True)
             self.work_finished.emit()
+
+    def _finish_command_controls(self) -> None:
+        self.stop_button.setEnabled(False)
+        self.stop_button.setVisible(False)
+        self.stop_button.setToolTip("Cancel the current local model request")
 
     def _set_request_controls_enabled(self, enabled: bool) -> None:
         """Prevent a second agent request from racing an approved CMD action."""
