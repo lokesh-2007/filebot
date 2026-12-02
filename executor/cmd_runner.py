@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from executor.policy_engine import PolicyEngine
@@ -30,11 +32,50 @@ def _read_output_tail(stream: object, limit: int = _OUTPUT_TAIL_BYTES) -> bytes:
 class CommandRunner:
     """Execute one explicitly approved audit row with bounded runtime/output."""
     def __init__(self, db: Database, timeout: int = 30,
-                 policy_path: str | Path | None = None) -> None:
+                 policy_path: str | Path | None = None,
+                 system_root: str | Path | None = None) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
         self.db, self.timeout = db, timeout
         self.policy_path = Path(policy_path) if policy_path else Path(__file__).resolve().parents[1] / "config" / "cmd_policy.yaml"
+        # ``system_root`` is a test seam: production always resolves %SystemRoot%.
+        self._system_root = str(system_root) if system_root is not None else None
+        self._state_lock = threading.Lock()
+        self._active: subprocess.Popen | None = None
+        self._active_id: str | None = None
+        self._cancel_requested = threading.Event()
+
+    def cancel(self, proposal_id: str | None = None) -> bool:
+        """Ask the currently running approved command to stop; never starts or approves anything."""
+        with self._state_lock:
+            if self._active is None or (proposal_id is not None and proposal_id != self._active_id):
+                return False
+            self._cancel_requested.set()
+            return True
+
+    @staticmethod
+    def _terminate_tree(process: subprocess.Popen, system32: Path) -> None:
+        """Stop the shell *and its children*; killing only cmd.exe leaves e.g. ping -t running."""
+        if os.name == "nt":
+            taskkill = system32 / "taskkill.exe"
+            if taskkill.is_file():
+                try:
+                    subprocess.run(
+                        [str(taskkill), "/PID", str(process.pid), "/T", "/F"],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
+        try:
+            process.kill()
+        except OSError:
+            pass
 
     def execute(self, proposal_id: str) -> tuple[int, str, str]:
         """Run a staged row only if its database status is exactly approved."""
@@ -52,7 +93,7 @@ class CommandRunner:
             message = "Command is no longer allowed by the current policy"
             self.db.finish_command(proposal_id, 126, "", message)
             return 126, "", message
-        system_root = os.environ.get("SystemRoot")
+        system_root = self._system_root if self._system_root is not None else os.environ.get("SystemRoot")
         system32 = Path(system_root) / "System32" if system_root else None
         if system32 is None or not system32.is_dir():
             message = "Windows System32 command processor is unavailable"
@@ -87,13 +128,21 @@ class CommandRunner:
             return 126, "", message
         readers: list[threading.Thread] = []
         output: dict[str, bytes] = {}
+        popen_options: dict[str, object] = (
+            {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt"
+            else {"start_new_session": True}  # lets tests (and Linux dev runs) kill the whole group
+        )
+        cancelled = False
         try:
             process = subprocess.Popen(
                 argv,
                 cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                **popen_options,
             )
             assert process.stdout is not None and process.stderr is not None
+            with self._state_lock:
+                self._cancel_requested.clear()
+                self._active, self._active_id = process, proposal_id
             for name, stream in (("stdout", process.stdout), ("stderr", process.stderr)):
                 reader = threading.Thread(
                     target=lambda key=name, pipe=stream: output.__setitem__(key, _read_output_tail(pipe)),
@@ -101,14 +150,24 @@ class CommandRunner:
                 )
                 readers.append(reader)
                 reader.start()
-            try:
-                code = process.wait(timeout=self.timeout)
-                timed_out = False
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-                code = 124
-                timed_out = True
+            deadline = time.monotonic() + self.timeout
+            timed_out = False
+            while True:
+                remaining = deadline - time.monotonic()
+                try:
+                    code = process.wait(timeout=max(0.0, min(0.1, remaining)))
+                    break
+                except subprocess.TimeoutExpired:
+                    if self._cancel_requested.is_set():
+                        cancelled = True
+                    elif remaining <= 0:
+                        timed_out = True
+                    else:
+                        continue
+                    self._terminate_tree(process, system32)
+                    process.wait()
+                    code = 130 if cancelled else 124
+                    break
             for reader in readers:
                 reader.join(timeout=2)
             for stream in (process.stdout, process.stderr):
@@ -117,7 +176,13 @@ class CommandRunner:
             stderr = output.get("stderr", b"").decode("utf-8", errors="replace")
             if timed_out:
                 stderr = f"Command timed out after {self.timeout}s" + (f"\n{stderr}" if stderr else "")
+            elif cancelled:
+                stderr = "Command stopped by the user" + (f"\n{stderr}" if stderr else "")
         except OSError as exc:
             stdout, stderr, code = "", str(exc), 127
+        finally:
+            with self._state_lock:
+                self._active, self._active_id = None, None
+                self._cancel_requested.clear()
         self.db.finish_command(proposal_id, code, stdout, stderr)
         return code, stdout[-4000:], stderr[-4000:]
