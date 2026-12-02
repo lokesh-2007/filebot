@@ -698,7 +698,12 @@ class DatabaseTests(unittest.TestCase):
                 self.assertEqual(runtime.ask("Find the meeting notes"), [])
                 self.assertEqual(runtime.ask("Open the PDF document"), "Hello")
                 self.assertEqual(runtime.ask("Read this report"), "Hello")
-                self.assertEqual(runtime.ask("Run command whoami"), "Hello")
+                # Explicit CMD requests are staged locally for approval without a model turn;
+                # the proposal-only registry is still exercised through the scoped runner.
+                self.assertIn("Staged CMD command for approval: whoami", runtime.ask("Run command whoami"))
+                self.assertEqual(
+                    runtime._answer_text(runtime._run_agent("cmd", bot.run("Stage whoami"))), "Hello",
+                )
                 self.assertEqual(runtime.ask("Use PowerShell to show running processes"), "Hello")
                 result = runtime._run_agent("list", bot.run("Show me folder contents"))
                 self.assertEqual(runtime._answer_text(result), "Hello")
@@ -1104,13 +1109,15 @@ class DatabaseTests(unittest.TestCase):
         runtime._start_async_loop()
         try:
             with patch.object(runtime, "_check_ollama_ready"):
-                answer = runtime.ask("Create a new HTML file")
+                # A plain conversational prompt reaches the model; the request to create a
+                # named file is handled locally and no longer depends on model output.
+                answer = runtime.ask("Tell me about new.html")
         finally:
             runtime._model_used = False
             runtime.close()
 
         self.assertIn("did not run that action", answer)
-        self.assertIn("File creation and editing are not supported", answer)
+        self.assertIn("prepare CMD or allowlisted PowerShell proposals", answer)
         self.assertNotIn('"name"', answer)
 
     def test_filebot_workspace_instructions_are_created_once_and_user_owned(self) -> None:
