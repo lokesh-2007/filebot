@@ -25,17 +25,39 @@ class FastRouter:
     _cmd_prefix = re.compile(
         r"^\s*(?:(?:please|kindly|can you|could you|would you)\s+)?"
         r"(?:cmd(?:\.exe)?|command(?:\s+prompt)?|terminal)\s*[:>]\s*(?P<command>.+?)\s*$",
-        re.I,
+        re.I | re.S,
+    )
+    # Commands typed without a ``cmd:`` prefix must look like one command invocation:
+    # switches, quoted or path-like arguments, or at most one plain word. Words that
+    # also start ordinary sentences ("where is my file", "help me find", "type up my
+    # notes", "set up a plan") therefore stay conversational instead of becoming CMD
+    # proposals. ``echo``, ``set``, ``path``, ``prompt``, ``assoc`` and ``ftype`` need
+    # the explicit ``cmd:`` prefix because their arguments are free text.
+    _ARG = (
+        r"(?:\"[^\"\r\n]+\"|/[A-Za-z?][\w:+-]*|-{1,2}[A-Za-z][\w-]*|[^\s\"]*[\\/.:~][^\s\"]*)"
+    )
+    _NAME = r"[A-Za-z0-9_][\w-]*"
+    _FILLER = (
+        r"(?!(?:is|are|was|were|did|do|does|can|could|should|would|will|the|my|i|me|us|you|"
+        r"to|it|that|this|in|on|at|a|an|with|please|find|up)\b)"
     )
     _bare_cmd = re.compile(
-        r"^\s*(?:dir|cd|tree|type|where|whoami|systeminfo|ipconfig|tasklist|"
-        r"ver|help|echo|cls|mkdir|copy|move|ren|rename|set|assoc|ftype|path|prompt)\b",
+        r"^\s*(?:"
+        rf"(?:dir|tree)(?:\s+{_ARG})*(?:\s+{_FILLER}{_NAME})?"
+        rf"|(?:cd|chdir)(?:\s+(?:{_ARG}|{_FILLER}{_NAME}))?"
+        rf"|(?:whoami|systeminfo|ipconfig|tasklist|ver|cls)(?:\s+{_ARG})*"
+        rf"|where(?:\s+{_ARG})+|where\s+{_FILLER}{_NAME}"
+        rf"|type\s+{_ARG}"
+        rf"|help(?:\s+{_FILLER}{_NAME})?"
+        rf"|(?:copy|move|ren|rename|xcopy)\s+{_ARG}\s+(?:{_ARG}|{_FILLER}{_NAME})"
+        rf"|(?:mkdir|md)\s+(?:{_ARG}|{_FILLER}{_NAME})"
+        r")\s*[?.!]*$",
         re.I,
     )
     _powershell_prefix = re.compile(
         r"^\s*(?:(?:please|kindly|can you|could you|would you)\s+)?"
         r"(?:powershell|pwsh)\s*[:>]\s*(?P<command>.+?)\s*$",
-        re.I,
+        re.I | re.S,
     )
     _summary_request = re.compile(r"\bsummari[sz]e\b", re.I)
     _confirm_delete = re.compile(r"\bconfirm\s+delete\s+([a-f0-9]{8})\b", re.I)
@@ -55,7 +77,8 @@ class FastRouter:
     )
     _search = re.compile(
         r"\b(?:find|search(?:\s+for)?|locate|look\s+for|look\s+up|"
-        r"track\s+down|where\s+(?:is|are|can\s+i\s+find))\b",
+        r"track\s+down|where\s+(?:is|are|can\s+i\s+find)|"
+        r"where\s+(?:did|do|have)\s+i\s+(?:save|saved|put|store|stored|keep|kept|leave|left))\b",
         re.I,
     )
     _powershell_request = re.compile(
@@ -277,6 +300,18 @@ class FastRouter:
         """Keep summary requests model-backed even when the named file is local."""
         return bool(self._summary_request.search(self.normalize_action_typos(prompt)))
 
+    # Words that are valid on their own (CMD built-ins, our own action words) or that are
+    # ordinary English one edit away from an action word. They must never be "corrected":
+    # ``move`` once became ``remove``, which routed a move request to the delete flow.
+    _protected_words = frozenset({
+        "move", "copy", "ren", "rename", "mkdir", "md", "xcopy", "chdir", "set", "path", "prompt",
+        "ver", "cls", "echo", "assoc", "ftype", "systeminfo", "tasklist", "tree", "type", "types",
+        "where", "were", "here", "there", "these", "three", "hell", "hello", "help", "helps",
+        "lost", "last", "list", "dire", "dim", "remote", "removed", "removes", "trashed",
+        "opened", "opens", "shown", "shows", "viewed", "reads", "readme", "writes", "written",
+    })
+    _destructive_words = frozenset({"delete", "remove", "trash"})
+
     @staticmethod
     def _edit_distance(left: str, right: str) -> int:
         """Small Damerau-Levenshtein distance, including one adjacent-key transposition."""
@@ -314,7 +349,7 @@ class FastRouter:
             first += 1
 
         def closest(word: str, candidates: tuple[str, ...]) -> str | None:
-            if len(word) < 3:
+            if len(word) < 3 or word in cls._protected_words or word in candidates:
                 return None
             possible = [candidate for candidate in candidates if abs(len(candidate) - len(word)) <= 2]
             if not possible:
@@ -328,6 +363,12 @@ class FastRouter:
             )
             distance = cls._edit_distance(word, best)
             limit = 2 if len(best) >= 6 and len(word) >= 4 else 1
+            if best in cls._destructive_words:
+                # A destructive verb is only ever restored from a one-keystroke slip that
+                # keeps its first letter ("delte", "delet"), never from a different word.
+                if word[0] != best[0]:
+                    return None
+                limit = 1
             if distance <= limit and SequenceMatcher(None, word, best).ratio() >= 0.64:
                 return best
             return None
@@ -398,6 +439,9 @@ class FastRouter:
             )
             if match:
                 command = match.group("command").strip()
+                # "run command whoami" / "execute the cmd dir": drop the filler noun.
+                command = re.sub(r"^(?:(?:the|this|a)\s+)?(?:cmd(?:\.exe)?\s+)?command\s+(?=\S)", "", command, flags=re.I)
+                command = re.sub(r"^(?:(?:the|this|a)\s+)?cmd(?:\.exe)?\s+(?=\S)", "", command, flags=re.I)
                 if not re.match(r"^(?:me|the|a|an|through|for|by|with|over|on|this|that|it|away|late|fast)\b", command, re.I):
                     return command.strip("`\"'").rstrip("?!") or None
             normalized = self.normalize_action_typos(text)
