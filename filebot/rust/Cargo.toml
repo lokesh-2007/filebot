@@ -1,0 +1,36 @@
+[package]
+name = "filebot"
+version = "0.10.2"
+edition = "2024"
+rust-version = "1.92"
+description = "Low-memory local file search and gated CMD assistant for Windows"
+publish = false
+
+[lib]
+name = "filebot_core"
+path = "src/lib.rs"
+
+[dependencies]
+regex = "1.12"
+notify = "8.2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_yaml_ng = "0.10"
+thiserror = "2.0"
+uuid = { version = "1.18", features = ["v4"] }
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
+quick-xml = "0.38"
+pdf-extract = "0.12.1"
+sha2 = "0.10"
+fastembed = { version = "7.8.0", default-features = false, features = ["fancy-regex", "hf-hub-rustls-tls", "onnx", "ort-download-binaries-rustls-tls"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+tempfile = "3.23"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
