@@ -1,16 +1,29 @@
 """SQLite persistence for FileBot's index, event queue, and command audit."""
 
+
 from __future__ import annotations
 
+
 import sqlite3
+
 import hashlib
+
 import os
+
 import re
+
 import secrets
+
 import uuid
+
 from contextlib import contextmanager
+
 from datetime import datetime, timezone
+
+from executor.redact import redact
+
 from pathlib import Path
+
 from typing import Iterator, Literal
 
 _LEXICAL_STOP_WORDS = frozenset({
@@ -124,7 +137,38 @@ CREATE TABLE IF NOT EXISTS file_delete_audit (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_file_delete_status ON file_delete_audit(status, created_at);
-"""
+
+CREATE TABLE IF NOT EXISTS file_op_audit (
+    token TEXT PRIMARY KEY,
+    op TEXT NOT NULL CHECK(op IN ('move', 'copy', 'rename', 'mkdir')),
+    src TEXT NOT NULL DEFAULT '',
+    dst TEXT NOT NULL,
+    src_size INTEGER,
+    src_mtime_ns INTEGER,
+    status TEXT NOT NULL CHECK(status IN ('pending','running','executed','cancelled','expired','failed')),
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    completed_at REAL,
+    error TEXT,
+    undone_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_file_op_status ON file_op_audit(status, created_at);"""
+
+FILE_OP_KINDS = ("move", "copy", "rename", "mkdir")
+
+
+def _new_token(connection) -> str:
+    """Eight hex characters not already used by any staged file operation or delete."""
+    for _ in range(20):
+        token = secrets.token_hex(4).upper()
+        taken = connection.execute(
+            "SELECT 1 FROM file_op_audit WHERE token=? UNION SELECT 1 FROM file_delete_audit WHERE token=?",
+            (token, token),
+        ).fetchone()
+        if taken is None:
+            return token
+    raise RuntimeError("Could not allocate a unique confirmation code")
+
 
 class Database:
     """Small connection-per-operation SQLite wrapper using WAL mode.
@@ -173,6 +217,13 @@ class Database:
                 command_columns = {
                     str(row["name"]) for row in connection.execute("PRAGMA table_info(cmd_audit)")
                 }
+                delete_columns = {
+                    str(row["name"]) for row in connection.execute("PRAGMA table_info(file_delete_audit)")
+                }
+                if "result_path" not in delete_columns:
+                    connection.execute("ALTER TABLE file_delete_audit ADD COLUMN result_path TEXT")
+                if "undone_at" not in delete_columns:
+                    connection.execute("ALTER TABLE file_delete_audit ADD COLUMN undone_at REAL")
                 if "shell" not in command_columns:
                     connection.execute(
                         "ALTER TABLE cmd_audit ADD COLUMN shell TEXT NOT NULL DEFAULT 'cmd' "
@@ -637,7 +688,108 @@ class Database:
         with self.connect() as connection:
             connection.execute("""UPDATE cmd_audit SET status=?,exit_code=?,stdout_tail=?,stderr_tail=?,executed_at=strftime('%s','now')
                 WHERE proposal_id=? AND status='approved' AND executed_at IS NOT NULL""",
-                ("executed" if exit_code == 0 else "failed",exit_code,stdout[-4000:],stderr[-4000:],proposal_id))
+                ("executed" if exit_code == 0 else "failed",exit_code,redact(stdout)[-4000:],
+                 redact(stderr)[-4000:],proposal_id))
+
+    # ---- staged file operations (move / copy / rename / mkdir) ---------------------------------
+    def stage_file_op(self, op: str, src: str, dst: str, *, src_size: int | None,
+                      src_mtime_ns: int | None, lifetime_seconds: int = 600) -> str:
+        """Stage one exact file operation and return its one-time confirmation code."""
+        if op not in FILE_OP_KINDS:
+            raise ValueError(f"Unknown file operation: {op}")
+        if not 30 <= lifetime_seconds <= 900:
+            raise ValueError("Invalid file-operation lifetime")
+        now = datetime.now(timezone.utc).timestamp()
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            token = _new_token(connection)
+            connection.execute(
+                """INSERT INTO file_op_audit
+                   (token,op,src,dst,src_size,src_mtime_ns,status,created_at,expires_at)
+                   VALUES(?,?,?,?,?,?,'pending',?,?)""",
+                (token, op, src, dst, src_size, src_mtime_ns, now, now + lifetime_seconds),
+            )
+        return token
+
+    def pending_file_ops(self) -> list[sqlite3.Row]:
+        """Live, unanswered file-operation requests, newest first."""
+        now = datetime.now(timezone.utc).timestamp()
+        with self.connect() as connection:
+            return connection.execute(
+                """SELECT token,op,src,dst,src_size,src_mtime_ns,expires_at FROM file_op_audit
+                   WHERE status='pending' AND expires_at>? ORDER BY created_at DESC LIMIT 20""",
+                (now,),
+            ).fetchall()
+
+    def claim_file_op(self, token: str) -> sqlite3.Row | None:
+        """Claim one pending file operation exactly once; expired or answered ones cannot run."""
+        normalized = token.strip().upper()
+        now = datetime.now(timezone.utc).timestamp()
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM file_op_audit WHERE token=? AND status='pending'", (normalized,),
+            ).fetchone()
+            if row is None:
+                return None
+            if float(row["expires_at"]) <= now:
+                connection.execute(
+                    "UPDATE file_op_audit SET status='expired',completed_at=? WHERE token=? AND status='pending'",
+                    (now, normalized),
+                )
+                return None
+            changed = connection.execute(
+                "UPDATE file_op_audit SET status='running' WHERE token=? AND status='pending'", (normalized,),
+            ).rowcount
+            return connection.execute(
+                "SELECT * FROM file_op_audit WHERE token=?", (normalized,),
+            ).fetchone() if changed == 1 else None
+
+    def cancel_file_op(self, token: str) -> bool:
+        """Cancel a pending file operation without touching any file."""
+        normalized = token.strip().upper()
+        now = datetime.now(timezone.utc).timestamp()
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            return connection.execute(
+                """UPDATE file_op_audit SET status='cancelled',completed_at=?
+                   WHERE token=? AND status='pending' AND expires_at>?""",
+                (now, normalized, now),
+            ).rowcount == 1
+
+    def finish_file_op(self, token: str, *, error: str | None = None, result_path: str | None = None) -> None:
+        """Record the outcome of a claimed file operation (only a 'running' row is updated)."""
+        with self.connect() as connection:
+            connection.execute(
+                """UPDATE file_op_audit SET status=?,completed_at=?,error=?,dst=COALESCE(?,dst)
+                   WHERE token=? AND status='running'""",
+                ("failed" if error else "executed", datetime.now(timezone.utc).timestamp(),
+                 error[:1000] if error else None, result_path, token.strip().upper()),
+            )
+
+    def last_undoable(self) -> dict[str, object] | None:
+        """The most recent executed change that has not been undone, across deletes and file operations."""
+        with self.connect() as connection:
+            row = connection.execute(
+                """SELECT 'delete' AS kind, token, path AS src, result_path AS dst, completed_at
+                   FROM file_delete_audit
+                   WHERE status='executed' AND undone_at IS NULL AND result_path IS NOT NULL
+                   UNION ALL
+                   SELECT op AS kind, token, src, dst, completed_at FROM file_op_audit
+                   WHERE status='executed' AND undone_at IS NULL
+                   ORDER BY completed_at DESC LIMIT 1""",
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def mark_undone(self, kind: str, token: str) -> bool:
+        """Record that a change was reversed. Returns False if it was already undone."""
+        table = "file_delete_audit" if kind == "delete" else "file_op_audit"
+        now = datetime.now(timezone.utc).timestamp()
+        with self.connect() as connection:
+            return connection.execute(
+                f"UPDATE {table} SET undone_at=? WHERE token=? AND undone_at IS NULL",
+                (now, token),
+            ).rowcount == 1
 
     def stage_file_delete(
         self, path: str | Path, *, file_size: int, file_mtime_ns: int, lifetime_seconds: int = 600,
@@ -711,15 +863,15 @@ class Database:
             )
             return changed.rowcount == 1
 
-    def finish_file_delete(self, token: str, *, error: str | None = None) -> None:
-        """Record the result of the claimed Recycle Bin operation."""
+    def finish_file_delete(self, token: str, *, error: str | None = None, result_path: str | None = None) -> None:
+        """Record the result of the claimed trash move; ``result_path`` is where the file now lives."""
         status = "failed" if error else "executed"
         with self.connect() as connection:
             connection.execute(
-                """UPDATE file_delete_audit SET status=?,completed_at=?,error=?
+                """UPDATE file_delete_audit SET status=?,completed_at=?,error=?,result_path=?
                    WHERE token=? AND status='running'""",
                 (status, datetime.now(timezone.utc).timestamp(), error[:1000] if error else None,
-                 token.strip().upper()),
+                 result_path, token.strip().upper()),
             )
 
     def recover_file_deletes(self) -> tuple[int, int]:
@@ -733,7 +885,7 @@ class Database:
             ).rowcount
             interrupted = connection.execute(
                 """UPDATE file_delete_audit SET status='failed',completed_at=?,
-                   error='FileBot stopped during the Recycle Bin operation; verify the file location'
+                   error='FileBot stopped during the trash move; verify the file location'
                    WHERE status='running'""", (now,),
             ).rowcount
             return expired, interrupted
