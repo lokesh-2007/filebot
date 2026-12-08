@@ -132,7 +132,7 @@ still being validated.
   returned text at 12,000 characters. The single chat prompt routes Find to
   local results, creates only new bounded UTF-8 text/source files inside
   configured roots, and stages exact deletes behind a one-time chat confirmation
-  before sending the unchanged file to Windows Recycle Bin. CMD remains
+  before moving the unchanged file into the root's `.filebot_trash` folder. CMD remains
   proposal-only until the separate explicit UI approval action is taken.
 - Chat can list a requested configured folder without model latency; the listing
   enforces root containment, skips links outside allowed roots, and bounds both
@@ -173,7 +173,7 @@ still being validated.
   and wires the always-on-top robot avatar; the drawing class alone was not
   enough to make it visible in the running app.
 - Delete requests now have a visible exact-path confirmation card with separate
-  Recycle Bin and Cancel actions. File summaries may parse bounded text directly
+  trash and Cancel actions. File summaries may parse bounded text directly
   from one exact configured-root file before indexing catches up; missing,
   ambiguous, unsupported, and over-limit files must return a clear error rather
   than sending that error text to the model as source content. Interactive native
