@@ -11,6 +11,7 @@ from pathlib import Path
 
 from executor.policy_engine import PolicyEngine
 from storage.db import Database
+from executor.redact import redact
 
 _OUTPUT_TAIL_BYTES = 64 * 1024
 
@@ -185,4 +186,5 @@ class CommandRunner:
                 self._active, self._active_id = None, None
                 self._cancel_requested.clear()
         self.db.finish_command(proposal_id, code, stdout, stderr)
-        return code, stdout[-4000:], stderr[-4000:]
+        # Redact before the output reaches the chat, not only the audit table.
+        return code, redact(stdout)[-4000:], redact(stderr)[-4000:]
