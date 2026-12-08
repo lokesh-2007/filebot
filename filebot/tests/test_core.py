@@ -926,11 +926,10 @@ class DatabaseTests(unittest.TestCase):
         self.assertTrue(file_path.exists())
         token = token_match.group(1)
 
-        with patch("agent.tools.file_ops_tool._move_file_to_recycle_bin") as recycle:
-            answer = runtime.ask(f"CONFIRM DELETE {token}")
-            recycle.assert_called_once_with(file_path.resolve())
-            self.assertIn("Windows Recycle Bin", answer)
-            self.assertIn("already used", runtime.ask(f"CONFIRM DELETE {token}"))
+        answer = runtime.ask(f"CONFIRM DELETE {token}")
+        self.assertIn(".filebot_trash", answer)
+        self.assertFalse(file_path.exists())
+        self.assertIn("already used", runtime.ask(f"CONFIRM DELETE {token}"))
 
         cancel_path = self.root / "Cancel Notes.txt"
         cancel_path.write_text("keep me", encoding="utf-8")
