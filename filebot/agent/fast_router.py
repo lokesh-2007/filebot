@@ -60,6 +60,73 @@ class FastRouter:
         re.I | re.S,
     )
     _summary_request = re.compile(r"\bsummari[sz]e\b", re.I)
+    # ---- staged file operations, undo, numbered results, typed codes ----------------------------
+    # Each pattern needs an unambiguous shape ("move A to B"), so prose such as "copy of my resume,
+    # where is it" or "move my notes to documents" never matches a file operation by accident.
+    _POLITE = r"^\s*(?:(?:please|kindly|can you|could you|would you)\s+)?"
+    _file_op_move = re.compile(_POLITE + r"(?:move|mv)\s+(?P<src>.+?)\s+(?:to|into)\s+(?P<dst>.+?)\s*[.!]*$", re.I)
+    _file_op_copy = re.compile(_POLITE + r"(?:copy|cp)\s+(?P<src>.+?)\s+(?:to|into)\s+(?P<dst>.+?)\s*[.!]*$", re.I)
+    _file_op_rename = re.compile(_POLITE + r"(?:rename|ren)\s+(?P<src>.+?)\s+(?:to|as)\s+(?P<dst>.+?)\s*[.!]*$", re.I)
+    _file_op_mkdir = re.compile(
+        _POLITE + r"(?:create|make|new)\s+(?:a\s+|an\s+|another\s+)?(?:new\s+)?folder\s+"
+        r"(?:(?:called|named)\s+)?(?P<dst>.+?)\s*[.!]*$", re.I)
+    _undo = re.compile(_POLITE + r"(?:undo|revert)(?:\s+(?:that|the\s+last(?:\s+(?:change|action|move|delete))?|last))?\s*[.!]*$", re.I)
+    _typed_code = re.compile(
+        _POLITE + r"(?P<verb>confirm|approve|cancel|reject)\s+(?:(?:move|copy|rename|folder|delete)\s+)?"
+        r"(?P<token>[A-Fa-f0-9]{8})\s*[.!]*$", re.I)
+    _ordinal_action = re.compile(
+        _POLITE + r"(?P<verb>open|read|show|delete|remove|trash|summari[sz]e)\s+(?:the\s+)?"
+        r"(?:(?P<word>first|second|third|fourth|fifth|last)(?:\s+(?:one|result|file|match))?"
+        r"|(?:number\s+|#\s*)?(?P<num>\d{1,2})(?:\s+(?:one|result|file|match))?)\s*[.!]*$", re.I)
+    _ordinal_words = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "last": -1}
+
+    def file_op_parts(self, prompt: str) -> tuple[str, str, str] | None:
+        """(op, source, destination) for move / copy / rename / create-folder, else None."""
+        for op, pattern in (("move", self._file_op_move), ("copy", self._file_op_copy),
+                            ("rename", self._file_op_rename)):
+            match = pattern.match(prompt)
+            if match:
+                return op, self._clean_path_text(match.group("src")), self._clean_path_text(match.group("dst"))
+        match = self._file_op_mkdir.match(prompt)
+        if match:
+            return "mkdir", "", self._clean_path_text(match.group("dst"))
+        return None
+
+    @staticmethod
+    def _clean_path_text(text: str) -> str:
+        return text.strip().strip("\"'`").strip()
+
+    def is_undo_request(self, prompt: str) -> bool:
+        return bool(self._undo.match(prompt))
+
+    def typed_code(self, prompt: str) -> tuple[str, str] | None:
+        """('confirm' | 'cancel', CODE) for a typed one-time code, else None."""
+        match = self._typed_code.match(prompt)
+        if not match:
+            return None
+        verb = "confirm" if match.group("verb").casefold() in {"confirm", "approve"} else "cancel"
+        return verb, match.group("token").upper()
+
+    def ordinal_action(self, prompt: str) -> tuple[str, int] | None:
+        """(verb, position) for "open 2" / "delete the first one"; position -1 means the last result."""
+        match = self._ordinal_action.match(prompt)
+        if not match:
+            return None
+        verb = match.group("verb").casefold()
+        if verb in {"show"}:
+            verb = "read"
+        elif verb in {"remove", "trash"}:
+            verb = "delete"
+        elif verb.startswith("summar"):
+            verb = "summarize"
+        if match.group("word"):
+            position = self._ordinal_words[match.group("word").casefold()]
+        else:
+            position = int(match.group("num"))
+        if position == 0:
+            return None
+        return verb, position
+
     _confirm_delete = re.compile(r"\bconfirm\s+delete\s+([a-f0-9]{8})\b", re.I)
     _cancel_delete = re.compile(r"\bcancel\s+delete\s+([a-f0-9]{8})\b", re.I)
     _cmd = re.compile(
@@ -455,11 +522,33 @@ class FastRouter:
                 return normalized.rstrip("?!")
         return None
 
+    _approve_words = frozenset({"yes", "yep", "yeah", "y", "ok", "okay", "sure", "approve", "go ahead",
+                                "do it", "confirm", "run it", "yes please"})
+    _reject_words = frozenset({"no", "nope", "n", "cancel", "reject", "deny", "stop", "never mind",
+                               "nevermind", "don't", "do not", "no thanks"})
+
+    def approval_decision(self, prompt: str) -> str | None:
+        """Return "approve" / "reject" for a bare yes/no reply, else None (never guesses from prose)."""
+        word = re.sub(r"[\s?!.,]+$", "", (prompt or "").strip().lower())
+        if word in self._approve_words:
+            return "approve"
+        if word in self._reject_words:
+            return "reject"
+        return None
+
     def route(self, prompt: str) -> str:
         """Route prompt intent; CMD and delete remain behind explicit confirmations."""
         prompt = self.normalize_action_typos(prompt)
         if self._confirm_delete.search(prompt) or self._cancel_delete.search(prompt):
             return "confirm_delete" if self._confirm_delete.search(prompt) else "cancel_delete"
+        if self.typed_code(prompt) is not None:
+            return "typed_code"
+        if self.is_undo_request(prompt):
+            return "undo"
+        if self.ordinal_action(prompt) is not None:
+            return "ordinal"
+        if self.file_op_parts(prompt) is not None:
+            return "file_op"
         if self._filebot_help.search(prompt):
             return "filebot_help"
         if self._running_processes.search(prompt):
