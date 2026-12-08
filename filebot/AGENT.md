@@ -19,7 +19,7 @@ Current version: see `filebot_version.py` (the single source of truth) and `CHAN
 - `retrieval/index_worker.py` — drains durable file changes, hashes and parses files, retries failures, and refreshes the index.
 - `retrieval/hybrid_engine.py` — lazy FastEmbed/ONNX embeddings, ChromaDB, BM25, and reciprocal-rank fusion.
 - `agent/bot_runtime.py` — lazy Nanobot/Ollama runtime, fast intent routing, and the narrow FileBot tool registry.
-- `agent/tools/` — `search_files`, bounded listing/reading/opening, root-scoped new-text-file creation, staged Recycle Bin deletes, and command proposals.
+- `agent/tools/` — `search_files`, bounded listing/reading/opening, root-scoped new-text-file creation, staged moves/copies/renames/new folders, staged deletes into `<root>\.filebot_trash` with `undo`, and command proposals.
 - `executor/policy_engine.py`, `executor/cmd_runner.py` — default-deny command classification and the sole approved-command execution path.
 - `filebot_config.py`, `config/settings.yaml` — settings validation, defaults, and Windows-friendly path expansion.
 - `config/cmd_policy.yaml` — default-deny CMD and PowerShell blocked/read-only/gated patterns. Treat policy edits as security-sensitive.
@@ -34,7 +34,7 @@ Current version: see `filebot_version.py` (the single source of truth) and `CHAN
 1. Do not import FastEmbed, BM25, ChromaDB, or Nanobot from the sleeping entry-point path. Keep those imports behind wake/activation code; `tests/test_startup.py` checks this.
 2. Index and open only files contained within configured roots. Resolve paths before checking containment; fail closed for invalid paths and symlinks escaping a root.
 3. Keep parsing and indexing bounded by the configured file, extracted-text, DOCX archive, chunk, and embedding-batch limits. Preserve dirty-queue retries when indexing fails or a file changes mid-read.
-4. Do not add Nanobot shell, broad filesystem, or web tools. FileBot's per-intent tools are restricted: chat gets bounded indexed search/read and configured-root listing; create turns get only the root-scoped no-overwrite text creator plus read/search context; delete turns stage one exact configured-root file and require a one-time confirmation token before Recycle Bin; CMD and PowerShell turns get proposal-only tools.
+4. Do not add Nanobot shell, broad filesystem, or web tools. FileBot's per-intent tools are restricted: chat gets bounded indexed search/read and configured-root listing; create turns get only the root-scoped no-overwrite text creator plus read/search context; delete turns stage one exact configured-root file and require a one-time confirmation token before moving into `.filebot_trash`; CMD and PowerShell turns get proposal-only tools.
 5. Never execute a proposal from the model response. `propose_cmd` and `propose_powershell` only classify and stage an audit row. The user must explicitly approve in the UI; `CommandRunner` rechecks the shell-specific current policy and claims an approved row exactly once.
 6. Keep `config/cmd_policy.yaml` default-deny. Block shell chaining, redirection, expansion, installer/privilege/disk operations, and any command not deliberately allowlisted. A `read_only` classification still goes through the visible approval flow.
 7. Keep inference on the configured local Ollama endpoint. Network is only expected for initial dependency/model downloads unless the user changes this behavior.
