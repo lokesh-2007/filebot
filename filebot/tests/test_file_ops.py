@@ -49,14 +49,14 @@ class FileOpsTests(unittest.TestCase):
             self.assertTrue(target.exists())
             row = db.claim_file_delete(token)
             self.assertIsNotNone(row)
-            moved: list[Path] = []
-            with patch("agent.tools.file_ops_tool._move_file_to_recycle_bin", side_effect=moved.append):
-                tool.delete_to_recycle_bin(
-                    str(target), expected_size=row["file_size"], expected_mtime_ns=row["file_mtime_ns"],
-                )
-            db.finish_file_delete(token)
-            self.assertEqual(moved, [target.resolve()])
-            self.assertTrue(target.exists())  # the test stub models a successful OS recycle-bin call
+            trashed = Path(tool.delete_to_trash(
+                str(target), expected_size=row["file_size"], expected_mtime_ns=row["file_mtime_ns"],
+            ))
+            db.finish_file_delete(token, result_path=str(trashed))
+            self.assertFalse(target.exists())
+            self.assertTrue(trashed.is_file())
+            self.assertEqual(trashed.parent, root / ".filebot_trash")  # recoverable, never unlinked
+            self.assertEqual(trashed.read_text(encoding="utf-8"), "keep unless confirmed")
             self.assertIsNone(db.claim_file_delete(token))
 
             changed = root / "changed.txt"
@@ -65,7 +65,7 @@ class FileOpsTests(unittest.TestCase):
             expected = db.claim_file_delete(changed_token)
             changed.write_text("changed since confirmation", encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "changed after confirmation"):
-                tool.delete_to_recycle_bin(
+                tool.delete_to_trash(
                     str(changed), expected_size=expected["file_size"],
                     expected_mtime_ns=expected["file_mtime_ns"],
                 )
