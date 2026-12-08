@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import os
-import ctypes
 import logging
+import shutil
+import uuid
+from datetime import datetime
 from pathlib import Path
-from ctypes import wintypes
 from filebot_config import expand_config_path, path_is_within_roots
 from storage.db import Database
 
@@ -19,16 +20,9 @@ _CREATABLE_TEXT_EXTENSIONS = {
 _MAX_CREATE_BYTES = 256_000
 _FOLDER_SEARCH_DEPTH = 3
 _FOLDER_SEARCH_LIMIT = 2_000
-_FOLDER_SEARCH_SKIP = frozenset({".git", ".venv", "appdata", "node_modules", "windows"})
-
-
-class _SHFILEOPSTRUCTW(ctypes.Structure):
-    _fields_ = [
-        ("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT),
-        ("pFrom", ctypes.c_wchar_p), ("pTo", ctypes.c_wchar_p),
-        ("fFlags", wintypes.UINT), ("fAnyOperationsAborted", wintypes.BOOL),
-        ("hNameMappings", wintypes.LPVOID), ("lpszProgressTitle", ctypes.c_wchar_p),
-    ]
+_FOLDER_SEARCH_SKIP = frozenset({".git", ".venv", "appdata", "node_modules", "windows", ".filebot_trash"})
+TRASH_DIR_NAME = ".filebot_trash"
+_MAX_BATCH_FILES = 500
 
 
 class FileOpsTool:
@@ -198,8 +192,25 @@ class FileOpsTool:
             file, file_size=metadata.st_size, file_mtime_ns=metadata.st_mtime_ns,
         )
 
-    def delete_to_recycle_bin(self, path: str, *, expected_size: int, expected_mtime_ns: int) -> str:
-        """Move the unchanged approved file to Windows Recycle Bin, never unlink it."""
+    # ---- recoverable deletes: move into <root>/.filebot_trash, never unlink -------------------------
+    def _root_containing(self, file: Path) -> Path:
+        if self.roots is None:
+            raise PermissionError("File operations require configured FileBot roots")
+        for root in self.roots:
+            resolved = root.resolve(strict=True)
+            if path_is_within_roots(file, [resolved]):
+                return resolved
+        raise PermissionError("File is outside FileBot's configured roots")
+
+    def _trash_location(self, file: Path) -> Path:
+        """A new, collision-free name inside the trash folder of the root that holds ``file``."""
+        trash = self._root_containing(file) / TRASH_DIR_NAME
+        trash.mkdir(exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        return trash / f"{stamp}-{uuid.uuid4().hex[:8]}-{file.name}"
+
+    def delete_to_trash(self, path: str, *, expected_size: int, expected_mtime_ns: int) -> str:
+        """Move the unchanged, approved file into the trash folder. Returns where it now lives."""
         file = Path(path).expanduser().resolve(strict=True)
         if not file.is_file():
             raise ValueError("The approved path is no longer a file")
@@ -208,13 +219,126 @@ class FileOpsTool:
         metadata = file.stat()
         if metadata.st_size != expected_size or metadata.st_mtime_ns != expected_mtime_ns:
             raise RuntimeError("The file changed after confirmation was requested; nothing was deleted")
-        _move_file_to_recycle_bin(file)
+        target = self._trash_location(file)
+        shutil.move(str(file), str(target))
         if self.db is not None:
             try:
                 self.db.enqueue_dirty(file, "delete")
             except Exception:
-                log.exception("Moved file to Recycle Bin but could not enqueue index cleanup: %s", file)
-        return str(file)
+                log.exception("Moved file to trash but could not enqueue index cleanup: %s", file)
+        return str(target)
+
+    # ---- staged move / copy / rename / create-folder --------------------------------------------
+    def plan_file_op(self, op: str, src: str, dst: str) -> dict:
+        """Validate one file operation and return its exact plan. Nothing is changed here."""
+        if self.roots is None or not self.roots:
+            raise PermissionError("File operations require configured FileBot roots")
+        if op not in ("move", "copy", "rename", "mkdir"):
+            raise ValueError(f"Unknown file operation: {op}")
+        if op == "mkdir":
+            return self._plan_mkdir(dst)
+        file = Path(src).expanduser().resolve(strict=True)
+        if not file.is_file():
+            raise ValueError("Only an existing file can be moved, copied or renamed")
+        if not path_is_within_roots(file, self.roots) or TRASH_DIR_NAME in file.parts:
+            raise PermissionError("File is outside FileBot's configured roots")
+        if op == "rename":
+            name = dst.strip().strip('"').strip("'")
+            if not name or any(sep in name for sep in ("/", "\\")) or name in {".", ".."} or "\x00" in name:
+                raise ValueError("A new name must be a plain file name in the same folder")
+            final = file.parent / name
+        else:
+            folder = self._resolve_configured_folder(dst)
+            final = folder / file.name
+        final = self._checked_new_path(final)
+        metadata = file.stat()
+        return {"op": op, "src": str(file), "dst": str(final),
+                "src_size": metadata.st_size, "src_mtime_ns": metadata.st_mtime_ns}
+
+    def _plan_mkdir(self, dst: str) -> dict:
+        text = dst.strip().strip('"').strip("'")
+        if not text or "\x00" in text:
+            raise ValueError("Give a folder name")
+        candidate = Path(text)
+        if len(candidate.parts) > 1:
+            parent = self._resolve_configured_folder(str(candidate.parent))
+            name = candidate.name
+        else:
+            parent = self._resolve_configured_folder(str(self.roots[0].resolve(strict=True)))
+            name = text
+        if not name or name in {".", ".."} or any(sep in name for sep in ("/", "\\")):
+            raise ValueError("Give a plain folder name")
+        final = self._checked_new_path(parent / name)
+        return {"op": "mkdir", "src": "", "dst": str(final), "src_size": None, "src_mtime_ns": None}
+
+    def _checked_new_path(self, final: Path) -> Path:
+        """A new destination must not exist yet and must stay inside the configured roots."""
+        if final.exists() or final.is_symlink():
+            raise FileExistsError(f"{final.name} already exists there; nothing was overwritten")
+        parent = final.parent.resolve(strict=True)
+        if not path_is_within_roots(parent, self.roots or []):
+            raise PermissionError("Destination is outside FileBot's configured roots")
+        if TRASH_DIR_NAME in final.parts:
+            raise PermissionError("Files cannot be placed into FileBot's trash folder")
+        return parent / final.name
+
+    def execute_file_op(self, row) -> str:
+        """Run one claimed operation, re-checking the source and destination first."""
+        op = str(row["op"])
+        dst = Path(str(row["dst"]))
+        if op == "mkdir":
+            parent = dst.parent.resolve(strict=True)
+            if not path_is_within_roots(parent, self.roots or []):
+                raise PermissionError("Destination is outside FileBot's configured roots")
+            dst.mkdir(exist_ok=False)
+            return str(dst)
+        src = Path(str(row["src"]))
+        if not src.is_file():
+            raise ValueError("The file is no longer there")
+        metadata = src.stat()
+        if metadata.st_size != int(row["src_size"]) or metadata.st_mtime_ns != int(row["src_mtime_ns"]):
+            raise RuntimeError("The file changed after confirmation was requested; nothing was changed")
+        if dst.exists() or dst.is_symlink():
+            raise FileExistsError(f"{dst.name} already exists there; nothing was overwritten")
+        if not path_is_within_roots(dst.parent.resolve(strict=True), self.roots or []):
+            raise PermissionError("Destination is outside FileBot's configured roots")
+        if op == "copy":
+            shutil.copy2(str(src), str(dst))
+        else:
+            shutil.move(str(src), str(dst))
+        if self.db is not None:
+            for path, event in ((src, "delete"), (dst, "upsert")):
+                try:
+                    self.db.enqueue_dirty(path, event)
+                except Exception:
+                    log.exception("Changed a file but could not queue indexing: %s", path)
+        return str(dst)
+
+    def undo_change(self, change: dict) -> str:
+        """Reverse one recorded change. Refuses (and changes nothing) when the reversal is unsafe."""
+        kind = str(change["kind"])
+        src, current = Path(str(change["src"] or "")), Path(str(change["dst"] or ""))
+        if self.roots is None or not path_is_within_roots(current.parent.resolve(strict=True), self.roots):
+            raise PermissionError("That change is outside FileBot's configured roots")
+        if kind == "mkdir":
+            if not current.is_dir() or any(current.iterdir()):
+                raise ValueError(f"{current.name} is not empty, so it was left in place")
+            current.rmdir()
+            return f"removed the folder {current.name}"
+        if not current.exists():
+            raise ValueError(f"{current.name} is no longer at {current.parent}")
+        if kind == "copy":
+            target = self._trash_location(current)
+            shutil.move(str(current), str(target))
+            return f"moved the copy {current.name} to the trash folder"
+        if kind in ("delete", "move", "rename"):
+            if src.exists() or src.is_symlink():
+                raise FileExistsError(f"{src.name} already exists in {src.parent}; nothing was overwritten")
+            if not path_is_within_roots(src.parent.resolve(strict=True), self.roots):
+                raise PermissionError("Original location is outside FileBot's configured roots")
+            shutil.move(str(current), str(src))
+            return f"put {src.name} back in {src.parent}"
+        raise ValueError(f"Cannot undo a {kind}")
 
     def open_file(self, path: str) -> None:
         file = Path(path).expanduser().resolve(strict=True)
@@ -368,17 +492,3 @@ class FileOpsTool:
             raise OSError("Opening a folder in Explorer is available only on Windows")
         os.startfile(str(folder))  # type: ignore[attr-defined]
         return str(folder)
-
-
-def _move_file_to_recycle_bin(file: Path) -> None:
-    """Use the Windows shell undo path, with no permanent-delete fallback."""
-    if os.name != "nt":
-        raise OSError("Recycle Bin file deletion is available only on Windows")
-    source = ctypes.create_unicode_buffer(str(file) + "\0\0")
-    flags = 0x0004 | 0x0010 | 0x0040 | 0x0400  # silent, confirm in chat, allow undo, no error UI
-    operation = _SHFILEOPSTRUCTW(
-        None, 3, ctypes.cast(source, ctypes.c_wchar_p), None, flags, False, None, None,
-    )
-    result = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(operation))
-    if result != 0 or operation.fAnyOperationsAborted:
-        raise OSError(f"Windows could not move {file.name} to the Recycle Bin (error {result})")
