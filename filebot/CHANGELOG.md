@@ -1,6 +1,26 @@
 # Changelog
 
-## v3 (this release)
+## v4 (this release)
+
+- **Empty the trash, with approval.** `empty trash` / `purge trash` never deletes on the first message.
+  It counts the items in every configured root's `.filebot_trash`, states how many items and megabytes
+  will be removed permanently and that this cannot be undone, and stages a one-time `CONFIRM <code>`.
+  Confirmation removes only the top-level entries of those trash folders, and only if the trash still
+  matches the snapshot taken when the purge was staged (names, sizes, modification times). Anything added
+  or changed since then is refused and nothing is removed. Symlinks inside the trash are unlinked, never
+  followed. A purge is recorded in `trash_purge_audit` and is excluded from `undo`.
+- **List the trash (read-only).** `show trash` / `what is in trash` lists the items and their sizes without
+  changing anything.
+- **Routing fix.** The broad delete rule matched "trash" anywhere in a sentence, so "empty trash" would
+  have staged a single-file delete. The purge and list rules now run before it; `trash old.txt` still
+  stages a delete.
+- **Approval words cover purges.** A bare `yes` answers a single pending purge; with several pending
+  changes it refuses to guess, as before.
+- **Tests.** Suite: 258 run, OK, 10 skipped on Linux (was 245). New: `tests/test_trash_purge.py` (13 tests),
+  including mutation-checked guards for the manifest comparison, the trash-only scope, and the confirmation gate.
+
+## v3
+
 
 - **Recoverable deletes moved to `.filebot_trash`.** Confirmed deletes move the unchanged file into
   `<root>\.filebot_trash` instead of calling the Windows Recycle Bin shell API. The shell call (and its

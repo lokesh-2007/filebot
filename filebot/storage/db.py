@@ -152,7 +152,20 @@ CREATE TABLE IF NOT EXISTS file_op_audit (
     error TEXT,
     undone_at REAL
 );
-CREATE INDEX IF NOT EXISTS idx_file_op_status ON file_op_audit(status, created_at);"""
+CREATE INDEX IF NOT EXISTS idx_file_op_status ON file_op_audit(status, created_at);
+CREATE TABLE IF NOT EXISTS trash_purge_audit (
+    token TEXT PRIMARY KEY,
+    manifest_hash TEXT NOT NULL,
+    item_count INTEGER NOT NULL CHECK(item_count >= 0),
+    total_bytes INTEGER NOT NULL CHECK(total_bytes >= 0),
+    status TEXT NOT NULL CHECK(status IN ('pending','running','executed','cancelled','expired','failed')),
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    completed_at REAL,
+    removed_count INTEGER,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trash_purge_status ON trash_purge_audit(status, created_at);"""
 
 FILE_OP_KINDS = ("move", "copy", "rename", "mkdir")
 
@@ -162,8 +175,9 @@ def _new_token(connection) -> str:
     for _ in range(20):
         token = secrets.token_hex(4).upper()
         taken = connection.execute(
-            "SELECT 1 FROM file_op_audit WHERE token=? UNION SELECT 1 FROM file_delete_audit WHERE token=?",
-            (token, token),
+            "SELECT 1 FROM file_op_audit WHERE token=? UNION SELECT 1 FROM file_delete_audit WHERE token=? "
+            "UNION SELECT 1 FROM trash_purge_audit WHERE token=?",
+            (token, token, token),
         ).fetchone()
         if taken is None:
             return token
@@ -790,6 +804,68 @@ class Database:
                 f"UPDATE {table} SET undone_at=? WHERE token=? AND undone_at IS NULL",
                 (now, token),
             ).rowcount == 1
+
+    # ---- permanent trash purge (approval-staged; never undoable) --------------------------------
+    def stage_trash_purge(self, *, manifest_hash: str, item_count: int, total_bytes: int,
+                          lifetime_seconds: int = 600) -> str:
+        if not 30 <= lifetime_seconds <= 900:
+            raise ValueError("Invalid purge lifetime")
+        now = datetime.now(timezone.utc).timestamp()
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            token = _new_token(connection)
+            connection.execute(
+                """INSERT INTO trash_purge_audit
+                   (token,manifest_hash,item_count,total_bytes,status,created_at,expires_at)
+                   VALUES(?,?,?,?,'pending',?,?)""",
+                (token, manifest_hash, item_count, total_bytes, now, now + lifetime_seconds),
+            )
+        return token
+
+    def pending_trash_purges(self) -> list[sqlite3.Row]:
+        now = datetime.now(timezone.utc).timestamp()
+        with self.connect() as connection:
+            return connection.execute(
+                "SELECT * FROM trash_purge_audit WHERE status='pending' AND expires_at>? ORDER BY created_at DESC",
+                (now,),
+            ).fetchall()
+
+    def claim_trash_purge(self, token: str) -> sqlite3.Row | None:
+        normalized = token.strip().upper()
+        now = datetime.now(timezone.utc).timestamp()
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM trash_purge_audit WHERE token=? AND status='pending'", (normalized,)).fetchone()
+            if row is None:
+                return None
+            if float(row["expires_at"]) <= now:
+                connection.execute(
+                    "UPDATE trash_purge_audit SET status='expired',completed_at=? WHERE token=? AND status='pending'",
+                    (now, normalized))
+                return None
+            changed = connection.execute(
+                "UPDATE trash_purge_audit SET status='running' WHERE token=? AND status='pending'",
+                (normalized,)).rowcount
+            return connection.execute(
+                "SELECT * FROM trash_purge_audit WHERE token=?", (normalized,)).fetchone() if changed == 1 else None
+
+    def cancel_trash_purge(self, token: str) -> bool:
+        normalized = token.strip().upper()
+        now = datetime.now(timezone.utc).timestamp()
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            return connection.execute(
+                """UPDATE trash_purge_audit SET status='cancelled',completed_at=?
+                   WHERE token=? AND status='pending' AND expires_at>?""", (now, normalized, now)).rowcount == 1
+
+    def finish_trash_purge(self, token: str, *, removed: int = 0, error: str | None = None) -> None:
+        with self.connect() as connection:
+            connection.execute(
+                """UPDATE trash_purge_audit SET status=?,completed_at=?,removed_count=?,error=?
+                   WHERE token=? AND status='running'""",
+                ("failed" if error else "executed", datetime.now(timezone.utc).timestamp(), removed,
+                 error[:1000] if error else None, token.strip().upper()))
 
     def stage_file_delete(
         self, path: str | Path, *, file_size: int, file_mtime_ns: int, lifetime_seconds: int = 600,

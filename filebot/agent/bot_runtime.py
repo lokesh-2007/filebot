@@ -18,7 +18,7 @@ from uuid import uuid4
 from agent.fast_router import FastRouter
 from agent.ollama_tool_bridge import install_ollama_tool_bridge
 from agent.tools.cmd_proposal_tool import ProposeCmdTool, ProposePowerShellTool
-from agent.tools.file_ops_tool import FileOpsTool
+from agent.tools.file_ops_tool import FileOpsTool, manifest_fingerprint, purge_trash, trash_manifest
 from agent.tools.search_tool import SearchFilesTool
 from daemon.metrics import process_memory_snapshot_mib
 from filebot_config import expand_config_path, path_is_within_roots
@@ -1014,6 +1014,10 @@ class BotRuntime:
             return self._typed_code_answer(prompt)
         if intent == "ordinal":
             return self._ordinal_answer(prompt)
+        if intent == "purge_trash":
+            return self._stage_trash_purge()
+        if intent == "list_trash":
+            return self._list_trash()
         if intent == "chat" and self.router.approval_decision(prompt) in {"approve", "reject"}:
             return self._approval_word_answer(prompt)
         return None
@@ -1086,9 +1090,14 @@ class BotRuntime:
             row = self.db.claim_file_op(token)
             if row is not None:
                 return self._run_claimed_file_op(token, row)
+            purge = self.db.claim_trash_purge(token)
+            if purge is not None:
+                return self._run_claimed_trash_purge(token, purge)
             return self._confirm_delete_token(token)
         if self.db.cancel_file_op(token):
             return "Canceled. Nothing was changed."
+        if self.db.cancel_trash_purge(token):
+            return "Canceled. The trash was not emptied."
         if self.db.cancel_file_delete(token):
             return "Canceled. The file was not changed."
         return "That code is invalid, expired, already used, or canceled. Nothing changed."
@@ -1099,6 +1108,7 @@ class BotRuntime:
             return None  # command approvals are answered through their own card
         pending = [("op", row["token"]) for row in self.db.pending_file_ops()]
         pending += [("delete", row["token"]) for row in self.db.pending_file_deletes()]
+        pending += [("purge", row["token"]) for row in self.db.pending_trash_purges()]
         if not pending:
             return None
         if len(pending) > 1:
@@ -1109,6 +1119,47 @@ class BotRuntime:
         if decision == "approve":
             return self._typed_code_answer(f"CONFIRM {token}")
         return self._typed_code_answer(f"CANCEL {token}")
+
+    # ---- trash: list (read-only) and permanent purge (approval-staged, never undoable) -----------
+    _LIST_LIMIT = 50
+
+    def _list_trash(self) -> str:
+        roots = self.settings.get("index", {}).get("roots", [])
+        entries = trash_manifest(roots)
+        if not entries:
+            return "The trash folders are empty."
+        total = sum(size for _path, size, _mtime in entries)
+        lines = [f"{len(entries)} item(s) in the trash folders, {total / (1024 * 1024):.1f} MB in total:"]
+        for path, size, _mtime in entries[: self._LIST_LIMIT]:
+            lines.append(f"- {path.name}  ({size / 1024:.1f} KB)  in {path.parent.parent}")
+        if len(entries) > self._LIST_LIMIT:
+            lines.append(f"...and {len(entries) - self._LIST_LIMIT} more.")
+        lines.append("Say 'empty trash' to delete these permanently (it asks for a code first).")
+        return "\n".join(lines)
+
+    def _stage_trash_purge(self) -> str:
+        roots = self.settings.get("index", {}).get("roots", [])
+        entries = trash_manifest(roots)
+        if not entries:
+            return "The trash folders are already empty. Nothing to delete."
+        total = sum(size for _path, size, _mtime in entries)
+        token = self.db.stage_trash_purge(
+            manifest_hash=manifest_fingerprint(entries), item_count=len(entries), total_bytes=total,
+        )
+        return (f"Nothing has been deleted yet. This will PERMANENTLY delete {len(entries)} item(s) "
+                f"({total / (1024 * 1024):.1f} MB) from the trash folders. It cannot be undone.\n"
+                f"Reply CONFIRM {token} to delete them permanently, or CANCEL {token} to keep them. "
+                "The code expires in 10 minutes.")
+
+    def _run_claimed_trash_purge(self, token: str, row) -> str:
+        roots = self.settings.get("index", {}).get("roots", [])
+        try:
+            removed = purge_trash(roots, str(row["manifest_hash"]))
+        except (OSError, RuntimeError, ValueError, PermissionError) as exc:
+            self.db.finish_trash_purge(token, error=str(exc))
+            return f"The trash was not emptied: {exc}"
+        self.db.finish_trash_purge(token, removed=removed)
+        return f"Permanently deleted {removed} item(s) from the trash folders."
 
     def _undo_last_change(self) -> str:
         change = self.db.last_undoable()

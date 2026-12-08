@@ -19,7 +19,7 @@ Current version: see `filebot_version.py` (the single source of truth) and `CHAN
 - `retrieval/index_worker.py` — drains durable file changes, hashes and parses files, retries failures, and refreshes the index.
 - `retrieval/hybrid_engine.py` — lazy FastEmbed/ONNX embeddings, ChromaDB, BM25, and reciprocal-rank fusion.
 - `agent/bot_runtime.py` — lazy Nanobot/Ollama runtime, fast intent routing, and the narrow FileBot tool registry.
-- `agent/tools/` — `search_files`, bounded listing/reading/opening, root-scoped new-text-file creation, staged moves/copies/renames/new folders, staged deletes into `<root>\.filebot_trash` with `undo`, and command proposals.
+- `agent/tools/` — `search_files`, bounded listing/reading/opening, root-scoped new-text-file creation, staged moves/copies/renames/new folders, staged deletes into `<root>\.filebot_trash` with `undo`, a read-only trash listing, a staged and never-undoable trash purge, and command proposals.
 - `executor/policy_engine.py`, `executor/cmd_runner.py` — default-deny command classification and the sole approved-command execution path.
 - `filebot_config.py`, `config/settings.yaml` — settings validation, defaults, and Windows-friendly path expansion.
 - `config/cmd_policy.yaml` — default-deny CMD and PowerShell blocked/read-only/gated patterns. Treat policy edits as security-sensitive.

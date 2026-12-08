@@ -492,3 +492,73 @@ class FileOpsTool:
             raise OSError("Opening a folder in Explorer is available only on Windows")
         os.startfile(str(folder))  # type: ignore[attr-defined]
         return str(folder)
+
+
+# ---- permanent purge of the trash folders (approval-staged by the runtime) ----------------------
+def _trash_folders(roots) -> list[Path]:
+    folders = []
+    for root in roots or []:
+        try:
+            resolved = Path(root).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        trash = resolved / TRASH_DIR_NAME
+        if trash.is_dir() and not trash.is_symlink():
+            folders.append(trash)
+    return folders
+
+
+def _size_of(path: Path) -> int:
+    if path.is_symlink() or path.is_file():
+        try:
+            return path.lstat().st_size
+        except OSError:
+            return 0
+    total = 0
+    for dirpath, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += (Path(dirpath) / name).lstat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def trash_manifest(roots) -> list[tuple[Path, int, int]]:
+    """Top-level trash entries as (path, size, mtime_ns), sorted for a stable fingerprint."""
+    entries = []
+    for trash in _trash_folders(roots):
+        for item in trash.iterdir():
+            try:
+                entries.append((item, _size_of(item), item.lstat().st_mtime_ns))
+            except OSError:
+                continue
+    return sorted(entries, key=lambda entry: str(entry[0]).casefold())
+
+
+def manifest_fingerprint(entries) -> str:
+    import hashlib
+    digest = hashlib.sha256()
+    for path, size, mtime in entries:
+        digest.update(f"{path}\0{size}\0{mtime}\n".encode("utf-8", "surrogatepass"))
+    return digest.hexdigest()
+
+
+def purge_trash(roots, expected_fingerprint: str) -> int:
+    """Permanently remove the trash entries that were confirmed. Refuses if the trash changed since."""
+    entries = trash_manifest(roots)
+    if manifest_fingerprint(entries) != expected_fingerprint:
+        raise RuntimeError("The trash contents changed after confirmation; nothing was deleted")
+    allowed = [trash.resolve(strict=True) for trash in _trash_folders(roots)]
+    removed = 0
+    for path, _size, _mtime in entries:
+        parent = path.parent.resolve(strict=True)
+        if parent not in allowed or path.name in {".", ".."}:
+            continue  # never delete anything that is not directly inside a trash folder
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+        removed += 1
+    return removed
+

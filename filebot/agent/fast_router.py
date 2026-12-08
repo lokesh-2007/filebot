@@ -74,6 +74,12 @@ class FastRouter:
     _typed_code = re.compile(
         _POLITE + r"(?P<verb>confirm|approve|cancel|reject)\s+(?:(?:move|copy|rename|folder|delete)\s+)?"
         r"(?P<token>[A-Fa-f0-9]{8})\s*[.!]*$", re.I)
+    _purge_trash = re.compile(
+        _POLITE + r"(?:empty|purge|clear|wipe)\s+(?:(?:the|my|all|filebot'?s?)\s+)*trash(?:\s+(?:folders?|bin|can))?"
+        r"(?:\s+permanently)?\s*[.!]*$", re.I)
+    _list_trash = re.compile(
+        _POLITE + r"(?:show|list|what(?:'s| is)\s+in)\s+(?:(?:the|my)\s+)?trash(?:\s+(?:folders?|bin|can))?\s*[.!]*$",
+        re.I)
     _ordinal_action = re.compile(
         _POLITE + r"(?P<verb>open|read|show|delete|remove|trash|summari[sz]e)\s+(?:the\s+)?"
         r"(?:(?P<word>first|second|third|fourth|fifth|last)(?:\s+(?:one|result|file|match))?"
@@ -549,6 +555,10 @@ class FastRouter:
             return "ordinal"
         if self.file_op_parts(prompt) is not None:
             return "file_op"
+        if self._purge_trash.match(prompt):
+            return "purge_trash"
+        if self._list_trash.match(prompt):
+            return "list_trash"
         if self._filebot_help.search(prompt):
             return "filebot_help"
         if self._running_processes.search(prompt):
