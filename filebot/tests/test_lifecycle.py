@@ -339,7 +339,7 @@ class LifecycleTests(unittest.TestCase):
             )
             card = PopoverCard(engine=None, runtime=None, db=db)
             labels = [label.text() for label in card.findChildren(QLabel)]
-            self.assertTrue(any(str(target) in label and "Recycle Bin" in label for label in labels))
+            self.assertTrue(any(str(target) in label and "trash" in label for label in labels))
             cancel = next(button for button in card.findChildren(QPushButton) if button.text() == "Cancel delete")
             QTest.mouseClick(cancel, Qt.MouseButton.LeftButton)
             self.assertTrue(target.exists())
@@ -356,7 +356,7 @@ class LifecycleTests(unittest.TestCase):
 
             def ask_streaming(self, prompt, _on_delta):
                 self.prompt = prompt
-                return "Moved this file to the Windows Recycle Bin."
+                return "Moved this file to the trash folder."
 
         with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / "tests") as directory:
             base = Path(directory)
@@ -371,7 +371,7 @@ class LifecycleTests(unittest.TestCase):
             card = PopoverCard(engine=None, runtime=runtime, db=db)
             confirm = next(
                 button for button in card.findChildren(QPushButton)
-                if button.text() == "Move to Recycle Bin"
+                if button.text() == "Move to trash"
             )
             QTest.mouseClick(confirm, Qt.MouseButton.LeftButton)
             deadline = time.monotonic() + 2
@@ -740,3 +740,63 @@ class LifecycleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TextApprovalTests(unittest.TestCase):
+    """A typed yes/no decides the pending command only when it is unambiguous."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _card(self, db: Database) -> PopoverCard:
+        card = PopoverCard(engine=None, runtime=None, db=db)
+        self.addCleanup(card.close)
+        return card
+
+    def _type_and_submit(self, card: PopoverCard, text: str) -> None:
+        card.input.setText(text)
+        card.submit()
+
+    def test_yes_approves_the_single_pending_command_through_the_button_path(self) -> None:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / "tests") as directory:
+            db = Database(Path(directory) / "state.sqlite3")
+            db.initialize()
+            proposal = db.stage_command("whoami", directory, "inspect", "read_only")
+            card = self._card(db)
+            with patch.object(card, "_decide") as decide:
+                self._type_and_submit(card, "yes")
+            decide.assert_called_once_with(proposal, True)
+            self.assertEqual(card.input.text(), "")
+
+    def test_no_rejects_the_single_pending_command(self) -> None:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / "tests") as directory:
+            db = Database(Path(directory) / "state.sqlite3")
+            db.initialize()
+            proposal = db.stage_command("whoami", directory, "inspect", "read_only")
+            card = self._card(db)
+            with patch.object(card, "_decide") as decide:
+                self._type_and_submit(card, "no")
+            decide.assert_called_once_with(proposal, False)
+
+    def test_yes_with_several_pending_commands_decides_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / "tests") as directory:
+            db = Database(Path(directory) / "state.sqlite3")
+            db.initialize()
+            db.stage_command("whoami", directory, "one", "read_only")
+            db.stage_command("hostname", directory, "two", "read_only")
+            card = self._card(db)
+            with patch.object(card, "_decide") as decide:
+                self._type_and_submit(card, "yes")
+            decide.assert_not_called()
+            self.assertEqual(len(db.pending_commands()), 2)
+            self.assertIn("2 commands are waiting", card.answer.toPlainText())
+
+    def test_yes_with_nothing_pending_is_ordinary_chat(self) -> None:
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / "tests") as directory:
+            db = Database(Path(directory) / "state.sqlite3")
+            db.initialize()
+            card = self._card(db)
+            with patch.object(card, "_decide") as decide, patch.object(card, "_task", None):
+                self.assertIsNone(card._text_approval("yes"))
+            decide.assert_not_called()
