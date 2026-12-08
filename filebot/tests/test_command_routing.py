@@ -227,3 +227,23 @@ class BareHelpAndProcessRoutingTests(unittest.TestCase):
             with db.connect() as connection:
                 staged = connection.execute("SELECT COUNT(*) FROM cmd_audit").fetchone()[0]
             self.assertEqual(staged, 0)
+
+
+class ApprovalWordRoutingTests(unittest.TestCase):
+    """Bare yes/no replies are decisions only for an exact approval word; prose never approves."""
+
+    def setUp(self) -> None:
+        self.router = FastRouter()
+
+    def test_approval_words_map_to_approve(self) -> None:
+        for text in ("yes", "Yes", "yes!", "ok", "okay.", "sure", "approve", "go ahead", "y", "do it"):
+            self.assertEqual(self.router.approval_decision(text), "approve", text)
+
+    def test_rejection_words_map_to_reject(self) -> None:
+        for text in ("no", "No.", "cancel", "reject", "nope", "never mind", "stop"):
+            self.assertEqual(self.router.approval_decision(text), "reject", text)
+
+    def test_prose_and_mixed_replies_never_decide(self) -> None:
+        for text in ("yes, but first find my notes", "no idea what that is", "yes move it to documents",
+                     "ok so where is my budget", "", "  ", "maybe", "yesterday I wrote a poem"):
+            self.assertIsNone(self.router.approval_decision(text), repr(text))
