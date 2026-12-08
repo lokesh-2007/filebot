@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [switch]$DownloadModel
+    [switch]$DownloadModel,
+    [switch]$RunTests
 )
 
 $ErrorActionPreference = "Stop"
@@ -58,4 +59,16 @@ if ($null -eq $ollama) {
     }
 }
 
+$requiredScripts = @("scripts\prefetch_source_grammars.py", "scripts\prefetch_tokenizer.py")
+foreach ($script in $requiredScripts) {
+    if (-not (Test-Path (Join-Path $projectRoot $script))) { throw "Missing setup file: $script" }
+}
+
+if ($RunTests) {
+    # Runs the full suite, including Windows-only checks (CMD tree termination, NTFS trash moves).
+    & $python -m unittest discover -s (Join-Path $projectRoot "tests")
+    if ($LASTEXITCODE -ne 0) { throw "FileBot tests failed. Fix them before using FileBot." }
+}
+
 Write-Host "FileBot setup is ready. Start it with: .\scripts\start.ps1"
+Write-Host "Deleted files move to <folder>\.filebot_trash and can be restored with: undo"
