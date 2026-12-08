@@ -1,5 +1,47 @@
 # Changelog
 
+## v3 (this release)
+
+- **Recoverable deletes moved to `.filebot_trash`.** Confirmed deletes move the unchanged file into
+  `<root>\.filebot_trash` instead of calling the Windows Recycle Bin shell API. The shell call (and its
+  `FOF_NOCONFIRMATION` suppression of the permanent-delete warning) is removed, so there is no
+  Windows-only delete path left to verify. Trash folders are excluded from indexing and search.
+- **Staged move, copy, rename and create-folder.** Natural phrasings ("move report.docx to Documents",
+  "copy notes.txt into Backup", "rename old.txt to new.txt", "create folder Reports") create an audited
+  `file_op_audit` row with a one-time code. Nothing changes until `CONFIRM <code>` (or a bare `yes` when
+  exactly one change is pending). The source's size and mtime and the destination's absence are re-checked
+  at execution time; destinations must be inside configured roots and are never overwritten.
+- **Undo.** `undo` reverses the most recent un-undone change: restores a deleted file from the trash, moves
+  a moved or renamed file back, moves a copy into the trash, or removes an empty folder it created. Each
+  refusal (name reused, folder not empty, original missing) changes nothing.
+- **Numbered results.** After a search or an ambiguous-name list, `open 2`, `read number 3`,
+  `delete the first one`, `summarize 2` act on that item. Out-of-range numbers change nothing.
+- **Typed codes and approval words.** `CONFIRM <code>` / `CANCEL <code>` work for both deletes and file
+  operations. A bare `yes` / `no` answers a single pending file change and refuses to guess when several
+  are waiting; command approvals stay with their approval card.
+- **Output redaction.** `executor/redact.py` removes common secret shapes (password/token/api-key
+  assignments, bearer and authorization headers, PEM private-key blocks, AWS/GitHub/OpenAI-style tokens)
+  from command output before it is stored in `cmd_audit` or shown in chat. Best-effort, not a guarantee.
+- **Routing.** New deterministic rules (`FastRouter.file_op_parts`, `ordinal_action`, `typed_code`,
+  `is_undo_request`) run before the delete and create rules. Prose such as "copy of my resume, where is it"
+  still routes to search, and "move a.txt b.txt" still routes to the CMD proposal path.
+- **Scripts.** `setup.ps1` checks the required prefetch scripts, accepts `-RunTests` to run the full
+  suite, and reminds about `.filebot_trash` and `undo`. `start.ps1` exits with a message instead of
+  starting a second copy when FileBot is already running.
+- **Tests.** Suite: 245 run, OK, 10 skipped on Linux (was 213). New: `tests/test_file_flows.py` (32 tests)
+  covering routing, the staged flows, undo, approval words, numbered results, redaction, and the
+  mutation-checked safety guards.
+
+## Unreleased (next)
+
+- Typed approvals: a bare `yes` / `no` (and `ok`, `sure`, `cancel`, ...) now decides the single pending
+  CMD/PowerShell proposal through the same `PopoverCard._decide` path as the Approve/Reject buttons.
+  The decision words come from `FastRouter.approval_decision`, which only matches whole-message
+  approval words, so prose such as "yes, but first find my notes" is never treated as approval. If more
+  than one command is pending, nothing is decided and the user is asked to click the one they mean.
+  Covered by `ApprovalWordRoutingTests` and `TextApprovalTests`.
+- Suite: 213 run, OK, 10 skipped on Linux (two consecutive runs).
+
 ## Unreleased
 
 - Bare `help` (or `?`) now shows FileBot help instead of staging a CMD `help` command for approval.
