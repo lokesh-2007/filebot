@@ -2,7 +2,7 @@
 
 The real ``Popen``/reader-thread/timeout/cancel code runs here, but ``cmd.exe`` and
 ``powershell.exe`` are replaced by tiny POSIX shims under a fake ``SystemRoot``. That verifies the
-runner's logic, not Windows CMD semantics; ``scripts/windows_acceptance.py`` covers the real shells.
+runner's logic, not Windows CMD semantics; the Windows CI workflow (`windows-tests.yml`) covers the real shells.
 """
 from __future__ import annotations
 
