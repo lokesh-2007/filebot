@@ -6,6 +6,15 @@ as project requirements; a reference document does not override explicit user
 instructions. Python remains the supported desktop app while the Rust port is
 still being validated.
 
+## vNext status (v5)
+
+- Done in code, tested on Linux: command-word policy blocks, Rust-compatible policy patterns, Windows
+  reserved and stream-syntax name rejection, redaction additions, shared policy fixtures.
+- Not done: FTS5 to replace the in-memory BM25 cap (P1); watcher debounce; index skip-unchanged;
+  Rust parity for staged file operations (decision: Python stays primary for vNext).
+- Blocking on Windows: trash-name collisions, junction and reparse-point checks, CMD policy on real
+  `cmd.exe`, DPI pass, and the full `windows-tests.yml` run.
+
 ## Implemented in the supported Python app
 
 - One-prompt resizable chat window, system tray, global hotkey, watchdog watcher,
