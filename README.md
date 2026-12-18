@@ -1,4 +1,4 @@
-# FileBot 0.6.14
+# FileBot 0.6.15
 
 FileBot is a local Windows file assistant with one resizable chat window for indexed-file search, reading, summaries, and bounded file actions. Find, create, read, summarize, open, and delete requests all start in the same prompt box. The process stays in the system tray with a global hotkey while heavyweight retrieval and chat resources load on demand and unload after idle.
 
@@ -11,7 +11,7 @@ See [ROADMAP.md](ROADMAP.md) for the attached architecture plan's implemented fe
 The native Rust migration is underway in [`rust/`](rust/). It now includes a
 low-overhead Win32 avatar and popover preview wired to local search, streamed
 Ollama chat, the watcher, idle unload, and explicit terminal approval. The Python
-0.6.14 app remains the supported desktop release while the Rust UI is tested on
+0.6.15 app remains the supported desktop release while the Rust UI is tested on
 Windows and measured for startup, responsiveness, and memory use. See
 [`rust/README.md`](rust/README.md) for build notes and remaining parity checks.
 
