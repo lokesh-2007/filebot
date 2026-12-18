@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from filebot_config import expand_config_path, path_is_within_roots
 from storage.db import Database
+from agent.tools.path_rules import leaf_name_problem, trash_entry_name
 
 log = logging.getLogger(__name__)
 _CREATABLE_TEXT_EXTENSIONS = {
@@ -53,6 +54,9 @@ class FileOpsTool:
             requested = root / relative
         if requested.name in {"", ".", ".."}:
             raise ValueError("Provide a filename, not only a folder")
+        problem = leaf_name_problem(requested.name)
+        if problem:
+            raise ValueError(problem)
         parent = requested.parent.resolve(strict=True)
         if not parent.is_dir():
             raise ValueError("The parent path is not a folder")
@@ -207,7 +211,12 @@ class FileOpsTool:
         trash = self._root_containing(file) / TRASH_DIR_NAME
         trash.mkdir(exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        return trash / f"{stamp}-{uuid.uuid4().hex[:8]}-{file.name}"
+        # Retry on the (practically impossible) clash rather than overwrite an existing entry.
+        for _ in range(8):
+            candidate = trash / trash_entry_name(file.name, stamp, uuid.uuid4().hex[:8])
+            if not candidate.exists() and not candidate.is_symlink():
+                return candidate
+        raise FileExistsError("Could not find a free name in the trash folder; nothing was moved")
 
     def delete_to_trash(self, path: str, *, expected_size: int, expected_mtime_ns: int) -> str:
         """Move the unchanged, approved file into the trash folder. Returns where it now lives."""
@@ -273,6 +282,9 @@ class FileOpsTool:
 
     def _checked_new_path(self, final: Path) -> Path:
         """A new destination must not exist yet and must stay inside the configured roots."""
+        problem = leaf_name_problem(final.name)
+        if problem:
+            raise ValueError(problem)
         if final.exists() or final.is_symlink():
             raise FileExistsError(f"{final.name} already exists there; nothing was overwritten")
         parent = final.parent.resolve(strict=True)
