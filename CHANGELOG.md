@@ -1,6 +1,36 @@
 # Changelog
 
-## v4 (this release)
+## Command safety, file-name and redaction hardening 0.6.15 — 2026-12-18
+
+- **Command policy hardening.** `config/cmd_policy.yaml` now blocks living-off-the-land and mass-delete
+  commands by their first word: `robocopy`, `xcopy`, `forfiles`, `certutil`, `bitsadmin`, `mshta`,
+  `rundll32`, `regsvr32`, `wscript`, `cscript`, `curl`, `wget`, `wmic`, `cmd`, `start`, `call`, `ftp`,
+  `telnet`, `nc`, `netsh`, `at`, `vssadmin`, `fsutil`, `attrib`. Anchoring to the first word keeps
+  filenames such as `my start.txt` usable.
+- **Rust-compatible policy patterns.** Lookahead was replaced with a consuming `(?:\s|$)`. The Rust
+  loader uses the `regex` crate, which rejects lookaround, so the earlier draft would have broken the
+  Rust policy at load time. A test now forbids lookaround and backreferences in the policy file.
+- **Windows-safe file names (`agent/tools/path_rules.py`).** New and existing folder or file names are
+  refused when they are Windows reserved device names (with or without an extension), contain
+  `< > : " / \ | ? *` or control characters (this also blocks alternate-stream syntax), end in a dot or
+  space, or exceed 255 characters.
+- **Trash names stay within the limit.** Moving a long file to `.filebot_trash` no longer fails when the
+  timestamp prefix pushes the name past 255 characters: the stem is shortened and the extension kept. A
+  free name is checked before the move, so an existing trash entry is never overwritten.
+- **Secret redaction.** Added Google API keys, Slack tokens, JSON Web Tokens, and passwords inside
+  connection URLs (the username is kept).
+- **Shared policy fixtures.** `tests/fixtures/policy_cases.json` holds CMD, PowerShell, filename, and
+  control-character cases for a Python test and a future Rust conformance test.
+- **Test hygiene.** `.gitignore` excludes `tests/tmp*/`, SQLite state, and Rust `target/`. Those temp
+  directories are left behind only when a test run is killed before cleanup.
+- **Known failures carried over (not regressions).** `test_command_runner.StopButtonTests` (Qt setup),
+  `test_file_flows...test_bare_yes_with_nothing_pending_is_not_an_action`, `test_lifecycle` (imports
+  `app.pyw`, which needs `nanobot`), and `test_startup...heavy_model_stack`. The original tree shows the
+  same four on the sandbox used for this release. Verify on Windows.
+- **Tests.** Python suite on Linux: 248 run, 1 failure and 3 errors (all listed above), 9 skipped. The
+  original tree on the same sandbox: 223 run, the same 4 failing. Rust was not compiled (no cargo here).
+
+## v4
 
 - **Empty the trash, with approval.** `empty trash` / `purge trash` never deletes on the first message.
   It counts the items in every configured root's `.filebot_trash`, states how many items and megabytes
