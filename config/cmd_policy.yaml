@@ -22,6 +22,9 @@ gated:
 blocked:
   # Explicit blocks take precedence over the allowlists. These patterns guard
   # shell chaining, variable expansion, installers, privilege changes and disk tools.
+  # v5: command-word anchored blocks for living-off-the-land binaries and mass-delete tools.
+  # Anchored to the first word so ordinary filenames such as "my start.txt" stay usable.
+  - '^\s*(?:robocopy|xcopy|forfiles|vssadmin|fsutil|attrib|wmic|cmd|start|call|certutil|bitsadmin|mshta|rundll32|regsvr32|wscript|cscript|curl|wget|ftp|telnet|nc|netsh|at)(?:\.exe)?(?:\s|$)'
   - '[&|<>]'
   - '[%!^]'
   - '\b(?:del|erase|rmdir|rd|rm)\b'
