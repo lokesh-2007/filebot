@@ -1,7 +1,7 @@
 """CMD routing, typo handling, and delete-vs-move safety in the single chat prompt.
 
 These checks run on any platform: they exercise routing and proposal staging only, never a
-real shell. Windows execution is covered by ``scripts/windows_acceptance.py``.
+real shell. Windows execution is covered by the Windows CI workflow (``windows-tests.yml``).
 """
 from __future__ import annotations
 
