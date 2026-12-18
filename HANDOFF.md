@@ -1,71 +1,50 @@
-# FileBot handoff: v4
+# FileBot handoff: 0.6.15 (feature set v5)
 
-Read this first. It records what changed in v4, what was verified, what was not, and what comes next.
-v3's handoff (`HANDOFF-v3.md`) still describes the staged file-operation design; this file replaces it as
-the current state.
+Read this first. v5 supersedes the v4 handoff below. v4 remains a record of its own changes.
 
 ## Core rules (unchanged, and tested)
 
 1. The model proposes; the user approves. Nothing that changes files or runs a command runs without a
-   SQLite record (`pending_actions`, `file_op_audit`, `file_delete_audit`, `trash_purge_audit`, `cmd_audit`),
-   a one-time claim, a re-check of policy or of the file's size, mtime, or the trash contents, and an audit row.
-   Deletes move into `<root>\.filebot_trash`; only an approved purge removes anything from it.
-2. Deterministic first. `agent/fast_router.py` handles known phrasings before any model call. Each new
-   phrasing has a rule and a test.
+   SQLite record, a one-time claim, a re-check of policy or file state, and an audit row.
+2. Deterministic first. `agent/fast_router.py` handles known phrasings before any model call.
 3. Idle is cheap. Models, embedders, and indexes load on demand and release after idle.
-4. One brain, two front ends. Routing and approvals are in Python. Rust has no staged file operations yet
-   (see "Not verified").
+4. One brain, two front ends. Python is the supported desktop app for vNext. Rust is a conformance target.
 
-## What changed in v4
+## What changed in v5
 
 | Area | Change | Files |
 |---|---|---|
-| Trash purge | `empty trash` stages a permanent purge with item count and size; `CONFIRM <code>` removes only trash entries, only if the trash matches the staged snapshot | `storage/db.py` (`trash_purge_audit`, `stage_trash_purge`, `claim_trash_purge`, ...), `agent/tools/file_ops_tool.py` (`trash_manifest`, `manifest_fingerprint`, `purge_trash`), `agent/bot_runtime.py` |
-| Trash listing | `show trash` lists items (read-only) | `agent/bot_runtime.py` (`_list_trash`) |
-| Routing | `purge_trash` and `list_trash` run before the broad delete rule | `agent/fast_router.py` |
-| Approval words | A bare yes/no also answers a single pending purge | `agent/bot_runtime.py` (`_approval_word_answer`) |
-| Docs | CHANGELOG, AGENT.md, HANDOFF.md | as listed |
-| Tests | `tests/test_trash_purge.py` (13 tests) | new |
-
-Earlier v3 changes (staged moves, copies, renames, new folders, undo, numbered results, redaction,
-`.filebot_trash` deletes) are unchanged. See `CHANGELOG.md`.
+| Command policy | Command-word blocks for LOLBins and mass-delete tools | `config/cmd_policy.yaml` |
+| Rust compatibility | No lookaround or backreferences in policy patterns; guard test | `config/cmd_policy.yaml`, `tests/test_policy_fixtures.py` |
+| File names | Reserved names, stream syntax, trailing dot/space, length | `agent/tools/path_rules.py`, `agent/tools/file_ops_tool.py` |
+| Redaction | Google, Slack, JWT, URL passwords | `executor/redact.py` |
+| Tests | Policy fixtures, path rules, redaction golden | `tests/fixtures/policy_cases.json`, `tests/test_policy_fixtures.py`, `tests/test_path_rules.py`, `tests/test_redact_golden.py` |
+| Repo hygiene | `.gitignore` for temp dirs, SQLite, Rust `target/` | `.gitignore` |
 
 ## Verification
 
-- Linux, Python 3.12, `QT_QPA_PLATFORM=offscreen`:
-  `python -m unittest discover -s tests` -> **258 run, OK, 10 skipped**. The skips are Windows-only checks.
-- `python -m pyflakes agent ui executor storage daemon retrieval filebot_config.py tests scripts` -> clean.
-- `python -m compileall -q .` -> clean.
-- Mutation checks, each caught by a failing test:
-  - purge manifest comparison removed
-  - purge scope limited to trash folders removed (a forged entry outside the trash is now refused by test)
-  - confirmation gate bypassed (a wrong code purges)
-  - earlier v3 guards, as recorded in `HANDOFF-v3.md`
+- Linux, Python 3.12, `QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests`: 248 run,
+  1 failure, 3 errors, 9 skipped. The same four tests fail on the original tree on this sandbox. See
+  CHANGELOG v5 for their names.
+- Rust: not compiled (no cargo on the verification machine). The policy patterns were checked by hand
+  and by a script for unsupported syntax, but `cargo test` has not run.
 
 ## Not verified
 
-- **Windows.** Nothing in v4 ran on Windows. `scripts/setup.ps1` and `scripts/start.ps1` (edited in v3) have
-  not been parsed or run here. Run `scripts\setup.ps1 -RunTests` on Windows first.
-- **CMD and PowerShell execution**: real `cmd.exe`, `taskkill /T /F` tree termination, and PowerShell policy
-  behaviour were not exercised. The runner tests use POSIX stand-ins.
-- **DPI**: 100-200% scaling of the avatar and popover was not tested. The popover uses fixed widths.
-- **Live Ollama**: model answers and offline fallback were tested with stubs only.
-- **Rust (`rust/`)**: not compiled (no cargo here). It has no staged delete, move, undo, or purge code, so it
-  is not at parity. Python is the supported desktop app.
-- **Redaction** is pattern-based and is not a guarantee.
-- **Purge on Windows**: `shutil.rmtree` and `unlink` on NTFS, locked files held by other programs, and
-  read-only attributes were not tested. A locked file makes the purge fail for that item and is reported in
-  the error; the audit row is marked failed.
+- **Windows.** Nothing in v5 has run on Windows. Run the release checklist below first.
+- **CMD and PowerShell** against real shells, including the new blocks.
+- **Junctions and reparse points** in the path checks (realpath behaviour on NTFS).
+- **Trash-name collisions** and purge-time mtime checks.
+- **Rust** compile, `cargo test`, and clippy with `-D warnings`.
+- **Redaction** remains pattern-based and is not a guarantee.
 
 ## Next steps, in priority order
 
-1. Run `scripts\setup.ps1 -RunTests` and a manual pass on Windows: staged moves, copies, renames, folder
-   creation, delete then undo, empty trash (including a locked file), show trash, bare yes with one and with
-   two pending changes.
-2. DPI pass at 100%, 150%, and 200%; fix `ui/popover_card.py` and `ui/avatar_bubble.py` where layout breaks.
-3. Retention for `.filebot_trash`: an optional age-based prompt (still approval-staged), not an automatic purge.
-4. Decide Rust parity for staged file operations, or document Python as the only supported desktop app.
-5. Show pending file changes and purges as approval cards in the popover, not only as chat text.
+1. Windows run of the checklist below.
+2. Purge mtime checks are in place (v4); trash-name collisions and long names are fixed in 0.6.15. Re-verify on Windows.
+3. Watcher debounce and self-event suppression (`daemon/watcher.py`).
+4. FTS5 index to replace the 10,000-chunk BM25 cap (`retrieval/hybrid_engine.py`).
+5. DPI pass at 100%, 150%, 200%.
 
 ## Commands
 
