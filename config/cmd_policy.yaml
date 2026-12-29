@@ -1,6 +1,9 @@
 # PowerShell remains default-deny. CMD accepts single commands only as visible
 # approval proposals; high-risk commands and shell composition stay blocked.
 version: 1
+# Narrow Python-only opt-in: a named binary package, user installation, explicit approval.
+# Other installer commands remain blocked. Set false to disable this exception.
+allow_binary_python_packages: true
 default: blocked
 cmd_default: gated
 read_only:
