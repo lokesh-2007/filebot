@@ -29,6 +29,7 @@ class PolicyEngine:
             except re.error as exc:
                 raise RuntimeError(f"Command policy contains an invalid {key!r} regular expression: {exc}") from exc
         self.default = "blocked"
+        self.package_install_enabled = data.get("allow_binary_python_packages", False) is True
         cmd_default = data.get("cmd_default", "blocked")
         if cmd_default not in {"blocked", "gated"}:
             raise RuntimeError("Command policy 'cmd_default' must be 'blocked' or 'gated'")
@@ -59,6 +60,13 @@ class PolicyEngine:
                             for character in value):
             return "blocked"
         patterns = self.patterns if shell == "cmd" else self.powershell_patterns
+        # Explicit opt-in for this single installer shape. No URLs, flags,
+        # source builds or command composition can enter through the package name.
+        if shell == "cmd" and self.package_install_enabled and re.fullmatch(
+            r"python -m pip install --user --only-binary=:all: -- [a-z0-9][a-z0-9._-]{0,99}",
+            value, re.IGNORECASE,
+        ):
+            return "gated"
         for pattern in patterns["blocked"]:
             if pattern.search(value):
                 return "blocked"
