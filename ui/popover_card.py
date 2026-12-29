@@ -383,8 +383,13 @@ class PopoverCard(QWidget):
     def _show_wait_feedback(self) -> None:
         """Show elapsed time while waiting for the first streamed model token."""
         self._request_elapsed_seconds += self._request_timer.interval() // 1000
-        status = (f"Still working on your reply — {self._request_elapsed_seconds} seconds. "
-                  "Press Stop to cancel.")
+        task = "summary or draft" if self._current_chat_prompt and any(
+            word in self._current_chat_prompt.casefold()
+            for word in ("summarize", "summary", "draft", "write a file", "create a file")
+        ) else "reply"
+        status = (f"Generating your {task} with the local model — "
+                  f"{self._request_elapsed_seconds} seconds. The first reply may take longer "
+                  "while Ollama loads the model. Press Stop to cancel.")
         if self._current_chat_prompt is not None:
             self._render_chat_transcript(status)
         else:
