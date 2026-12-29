@@ -1,13 +1,15 @@
-# FileBot 0.6.19
+# FileBot 0.6.20
 
 Describe supported tasks directly: `install pandas`, `install requests library`,
 `show my ip address`, or `show system information`. FileBot stages the command
 immediately for approval without calling the model. Package installs target the
-`python` on your CMD PATH, use its current-user package directory, and accept
+the base Python interpreter used by FileBot, use its current-user package directory, and accept
 binary distributions only. They require internet access and may fail if pip,
 Python, or a compatible wheel is unavailable. Review the package name before
 approving. Disable `allow_binary_python_packages` in the command policy to turn
 off this narrow installer exception. Rust does not yet support this exception.
+Approved installs launch the resolved Python executable directly after the
+approval record is claimed; they do not resolve `python` through CMD or PATH.
 Approved package installs have a five-minute timeout and retain the command
 Stop control. Ordinary commands keep their shorter timeout. Social-only
 greetings omit file tool descriptions from the model request.
