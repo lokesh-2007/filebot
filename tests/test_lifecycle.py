@@ -392,7 +392,7 @@ class LifecycleTests(unittest.TestCase):
         card._show_wait_feedback()
 
         self.assertIn("3 seconds", card.answer.toPlainText())
-        self.assertIn("Still working on your reply", card.answer.toPlainText())
+        self.assertIn("Generating your reply", card.answer.toPlainText())
         self.assertEqual(card._request_timer.interval(), 3_000)
         card.close()
 
