@@ -11,3 +11,4 @@ tests/tmp*/
 *.sqlite3-shm
 # Rust build output
 rust/target/
+rust/desktop/target/
