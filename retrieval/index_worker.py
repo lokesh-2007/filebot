@@ -62,12 +62,23 @@ class IndexWorker:
         finally:
             self._drain_lock.release()
 
-    def _drain_locked(self, limit: int, stop_event: threading.Event | None) -> int:
+    def drain_matching_filename(self, query: str, limit: int = 3) -> int:
+        """Index a few already queued matching files for an immediate search."""
+        if not self._drain_lock.acquire(blocking=False):
+            return 0
+        try:
+            rows = self.db.pending_dirty_matching_name(query, limit)
+            return self._drain_locked(limit, None, rows=rows)
+        finally:
+            self._drain_lock.release()
+
+    def _drain_locked(self, limit: int, stop_event: threading.Event | None,
+                      *, rows: list[Any] | None = None) -> int:
         processed = 0
         corpus_changed = False
         config = self.settings["index"]
         roots = [expand_config_path(root) for root in config.get("roots", [])]
-        for row in self.db.pending_dirty(limit):
+        for row in rows if rows is not None else self.db.pending_dirty(limit):
             if stop_event is not None and stop_event.is_set():
                 break
             path = Path(row["path"])
