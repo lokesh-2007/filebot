@@ -287,6 +287,24 @@ class Database:
         except sqlite3.Error as exc:
             raise RuntimeError(f"Could not read dirty queue: {exc}") from exc
 
+    def pending_dirty_matching_name(self, query: str, limit: int = 3) -> list[sqlite3.Row]:
+        """Find due file updates whose filename contains a simple search term."""
+        term = query.strip()
+        if not term or len(term) > 64 or len(term.split()) != 1 or limit < 1:
+            return []
+        try:
+            with self.connect() as connection:
+                candidates = connection.execute(
+                    "SELECT path, event_type AS operation, queued_at, attempts, last_error "
+                    "FROM dirty_queue WHERE available_at <= ? AND path LIKE ? ESCAPE '\\' "
+                    "ORDER BY queued_at LIMIT 100",
+                    (datetime.now(timezone.utc).timestamp(), self._like_pattern(term)),
+                )
+                return [row for row in candidates
+                        if term.casefold() in Path(str(row["path"])).name.casefold()][:limit]
+        except sqlite3.Error as exc:
+            raise RuntimeError(f"Could not find queued file matches: {exc}") from exc
+
     def dirty_record(self, path: str | Path) -> sqlite3.Row | None:
         """Return queue state, including deferred retry details, for diagnostics."""
         normalized = str(Path(path).expanduser().resolve())
