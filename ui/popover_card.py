@@ -535,7 +535,7 @@ class PopoverCard(QWidget):
             if self.db.record_file_feedback(str(path), vote):
                 refresh = getattr(self.engine, "refresh_file_signal", None)
                 if callable(refresh):
-                    refresh()
+                    refresh(path)
                 label = "Helpful" if vote == "up" else "Not helpful"
                 self.answer.setPlainText(f"Feedback saved as “{label}”; it will influence later searches.")
             else:
