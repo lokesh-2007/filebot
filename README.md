@@ -1,4 +1,4 @@
-# FileBot 0.6.18
+# FileBot 0.6.19
 
 Describe supported tasks directly: `install pandas`, `install requests library`,
 `show my ip address`, or `show system information`. FileBot stages the command
@@ -8,6 +8,9 @@ binary distributions only. They require internet access and may fail if pip,
 Python, or a compatible wheel is unavailable. Review the package name before
 approving. Disable `allow_binary_python_packages` in the command policy to turn
 off this narrow installer exception. Rust does not yet support this exception.
+Approved package installs have a five-minute timeout and retain the command
+Stop control. Ordinary commands keep their shorter timeout. Social-only
+greetings omit file tool descriptions from the model request.
 
 FileBot is a local Windows file assistant with one resizable chat window for indexed-file search, reading, summaries, and bounded file actions. Find, create, read, summarize, open, and delete requests all start in the same prompt box. The process stays in the system tray with a global hotkey while heavyweight retrieval and chat resources load on demand and unload after idle.
 
