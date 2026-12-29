@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tempfile
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -48,14 +49,14 @@ class FileOpsTests(unittest.TestCase):
             self.assertTrue(target.exists())
             row = db.claim_file_delete(token)
             self.assertIsNotNone(row)
-            moved: list[Path] = []
-            with patch("agent.tools.file_ops_tool._move_file_to_recycle_bin", side_effect=moved.append):
-                tool.delete_to_recycle_bin(
-                    str(target), expected_size=row["file_size"], expected_mtime_ns=row["file_mtime_ns"],
-                )
-            db.finish_file_delete(token)
-            self.assertEqual(moved, [target.resolve()])
-            self.assertTrue(target.exists())  # the test stub models a successful OS recycle-bin call
+            trashed = Path(tool.delete_to_trash(
+                str(target), expected_size=row["file_size"], expected_mtime_ns=row["file_mtime_ns"],
+            ))
+            db.finish_file_delete(token, result_path=str(trashed))
+            self.assertFalse(target.exists())
+            self.assertTrue(trashed.is_file())
+            self.assertEqual(trashed.parent, root / ".filebot_trash")  # recoverable, never unlinked
+            self.assertEqual(trashed.read_text(encoding="utf-8"), "keep unless confirmed")
             self.assertIsNone(db.claim_file_delete(token))
 
             changed = root / "changed.txt"
@@ -64,7 +65,7 @@ class FileOpsTests(unittest.TestCase):
             expected = db.claim_file_delete(changed_token)
             changed.write_text("changed since confirmation", encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "changed after confirmation"):
-                tool.delete_to_recycle_bin(
+                tool.delete_to_trash(
                     str(changed), expected_size=expected["file_size"],
                     expected_mtime_ns=expected["file_mtime_ns"],
                 )
@@ -109,6 +110,8 @@ class FileOpsTests(unittest.TestCase):
             with self.assertRaisesRegex(PermissionError, "outside FileBot"):
                 tool.list_directory(str(outside))
 
+    @unittest.skipUnless(os.name == "nt", "opens folders in Explorer (Windows only)")
+
     def test_open_directory_resolves_named_child_inside_configured_root(self) -> None:
         with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:
             documents = Path(directory) / "Documents"
@@ -116,11 +119,13 @@ class FileOpsTests(unittest.TestCase):
             project.mkdir(parents=True)
             tool = FileOpsTool(db=None, roots=[str(documents)])
 
-            with patch("agent.tools.file_ops_tool.os.startfile") as startfile:
+            with patch("agent.tools.file_ops_tool.os.startfile", create=True) as startfile:
                 result = tool.open_directory("ChatGPT")
 
             self.assertEqual(result, str(project.resolve()))
             startfile.assert_called_once_with(str(project.resolve()))
+
+    @unittest.skipUnless(os.name == "nt", "opens folders in Explorer (Windows only)")
 
     def test_open_and_list_directory_match_spaced_names_at_bounded_depth(self) -> None:
         with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:
@@ -130,12 +135,14 @@ class FileOpsTests(unittest.TestCase):
             (project / "README.md").write_text("local", encoding="utf-8")
             tool = FileOpsTool(db=None, roots=[str(documents)])
 
-            with patch("agent.tools.file_ops_tool.os.startfile") as startfile:
+            with patch("agent.tools.file_ops_tool.os.startfile", create=True) as startfile:
                 self.assertEqual(tool.open_directory("chat gpt"), str((documents / "ChatGPT").resolve()))
                 self.assertEqual(tool.open_directory("file bot"), str(project.resolve()))
             self.assertIn("Folder:", tool.list_directory("chat gpt"))
             startfile.assert_any_call(str((documents / "ChatGPT").resolve()))
             startfile.assert_any_call(str(project.resolve()))
+
+    @unittest.skipUnless(os.name == "nt", "opens folders in Explorer (Windows only)")
 
     def test_fuzzy_folder_resolution_reports_ambiguity_without_opening(self) -> None:
         with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:
@@ -144,7 +151,7 @@ class FileOpsTests(unittest.TestCase):
             (documents / "ChatGPT!").mkdir()
             tool = FileOpsTool(db=None, roots=[str(documents)])
 
-            with patch("agent.tools.file_ops_tool.os.startfile") as startfile:
+            with patch("agent.tools.file_ops_tool.os.startfile", create=True) as startfile:
                 with self.assertRaisesRegex(ValueError, "More than one configured folder"):
                     tool.open_directory("chat gpt")
                 startfile.assert_not_called()

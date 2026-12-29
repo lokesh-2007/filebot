@@ -30,6 +30,16 @@ from storage.db import Database
 ROOT = Path(__file__).resolve().parents[1]
 
 
+
+def _fake_system_root(base: Path) -> Path:
+    """Fake %SystemRoot% with POSIX stand-ins for cmd.exe / powershell.exe (never executed; Popen is mocked)."""
+    system32 = base / "System32"
+    (system32 / "WindowsPowerShell" / "v1.0").mkdir(parents=True, exist_ok=True)
+    for exe in (system32 / "cmd.exe", system32 / "WindowsPowerShell" / "v1.0" / "powershell.exe"):
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        exe.chmod(0o755)
+    return base
+
 class _FakeCommandProcess:
     def __init__(self, stdout: bytes = b"tester\n", stderr: bytes = b"") -> None:
         self.stdout = BytesIO(stdout)
@@ -240,6 +250,10 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.db.glossary_entries(), [("api", "application programming interface")])
 
     def test_command_claim_is_single_use(self) -> None:
+        fake_root = _fake_system_root(self.root / "Windows")
+        env = patch.dict(os.environ, {"SystemRoot": str(fake_root)})
+        env.start()
+        self.addCleanup(env.stop)
         proposal = self.db.stage_command("whoami", str(self.root), "test", "read_only")
         self.assertTrue(self.db.decide_command(proposal, True))
         with patch("executor.cmd_runner.subprocess.Popen", return_value=_FakeCommandProcess()) as run:
@@ -296,18 +310,22 @@ class DatabaseTests(unittest.TestCase):
         class HangingProcess(_FakeCommandProcess):
             def __init__(self) -> None:
                 super().__init__(stdout=b"partial output")
-                self.wait_calls = 0
+                # A pid no real process group can have, so the POSIX killpg() path fails harmlessly.
+                self.pid = 999_999_999
                 self.killed = False
 
             def wait(self, timeout=None) -> int:
-                self.wait_calls += 1
-                if self.wait_calls == 1:
-                    raise subprocess.TimeoutExpired("cmd", timeout)
-                return 0
+                # Mirror the runner's polling loop: hang until killed, then exit.
+                if self.killed or timeout is None:
+                    return 0
+                raise subprocess.TimeoutExpired("cmd", timeout)
 
             def kill(self) -> None:
                 self.killed = True
 
+        env = patch.dict(os.environ, {"SystemRoot": str(_fake_system_root(self.root / "Windows"))})
+        env.start()
+        self.addCleanup(env.stop)
         proposal = self.db.stage_command("whoami", str(self.root), "test timeout", "read_only")
         self.assertTrue(self.db.decide_command(proposal, True))
         process = HangingProcess()
@@ -698,7 +716,12 @@ class DatabaseTests(unittest.TestCase):
                 self.assertEqual(runtime.ask("Find the meeting notes"), [])
                 self.assertEqual(runtime.ask("Open the PDF document"), "Hello")
                 self.assertEqual(runtime.ask("Read this report"), "Hello")
-                self.assertEqual(runtime.ask("Run command whoami"), "Hello")
+                # Explicit CMD requests are staged locally for approval without a model turn;
+                # the proposal-only registry is still exercised through the scoped runner.
+                self.assertIn("Staged CMD command for approval: whoami", runtime.ask("Run command whoami"))
+                self.assertEqual(
+                    runtime._answer_text(runtime._run_agent("cmd", bot.run("Stage whoami"))), "Hello",
+                )
                 self.assertEqual(runtime.ask("Use PowerShell to show running processes"), "Hello")
                 result = runtime._run_agent("list", bot.run("Show me folder contents"))
                 self.assertEqual(runtime._answer_text(result), "Hello")
@@ -822,6 +845,8 @@ class DatabaseTests(unittest.TestCase):
         self.assertIn(str((self.root / "Reports").resolve()), answer)
         check_ollama.assert_not_called()
 
+    @unittest.skipUnless(os.name == "nt", "Explorer / real %SystemRoot% behaviour (Windows only)")
+
     def test_open_downloads_folder_is_direct_and_skips_model_context(self) -> None:
         downloads = self.root / "Downloads"
         downloads.mkdir()
@@ -831,7 +856,7 @@ class DatabaseTests(unittest.TestCase):
                 raise AssertionError("Opening a folder must not build retrieval context")
 
         runtime = BotRuntime({"index": {"roots": [str(downloads)]}}, self.db, FakeEngine())
-        with patch("agent.tools.file_ops_tool.os.startfile") as open_folder, patch.object(
+        with patch("agent.tools.file_ops_tool.os.startfile", create=True) as open_folder, patch.object(
             runtime, "_check_ollama_ready",
         ) as check_ollama:
             answer = runtime.ask_streaming("open downloads folder", lambda _delta: None)
@@ -901,11 +926,10 @@ class DatabaseTests(unittest.TestCase):
         self.assertTrue(file_path.exists())
         token = token_match.group(1)
 
-        with patch("agent.tools.file_ops_tool._move_file_to_recycle_bin") as recycle:
-            answer = runtime.ask(f"CONFIRM DELETE {token}")
-            recycle.assert_called_once_with(file_path.resolve())
-            self.assertIn("Windows Recycle Bin", answer)
-            self.assertIn("already used", runtime.ask(f"CONFIRM DELETE {token}"))
+        answer = runtime.ask(f"CONFIRM DELETE {token}")
+        self.assertIn(".filebot_trash", answer)
+        self.assertFalse(file_path.exists())
+        self.assertIn("already used", runtime.ask(f"CONFIRM DELETE {token}"))
 
         cancel_path = self.root / "Cancel Notes.txt"
         cancel_path.write_text("keep me", encoding="utf-8")
@@ -980,6 +1004,8 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(pending[1]["command"], "Get-Process")
         self.assertEqual(pending[1]["shell"], "powershell")
 
+    @unittest.skipUnless(os.name == "nt", "Explorer / real %SystemRoot% behaviour (Windows only)")
+
     def test_open_natural_folder_names_directly_inside_configured_roots(self) -> None:
         documents = self.root / "Documents"
         chatgpt = documents / "ChatGPT"
@@ -988,7 +1014,7 @@ class DatabaseTests(unittest.TestCase):
         downloads.mkdir()
         runtime = BotRuntime({"index": {"roots": [str(documents), str(downloads)]}}, self.db, object())
 
-        with patch("agent.tools.file_ops_tool.os.startfile") as startfile:
+        with patch("agent.tools.file_ops_tool.os.startfile", create=True) as startfile:
             opened_chatgpt = runtime.ask("open chat gpt folder")
             opened_downloads = runtime.ask("open downloads")
 
@@ -1104,13 +1130,15 @@ class DatabaseTests(unittest.TestCase):
         runtime._start_async_loop()
         try:
             with patch.object(runtime, "_check_ollama_ready"):
-                answer = runtime.ask("Create a new HTML file")
+                # A plain conversational prompt reaches the model; the request to create a
+                # named file is handled locally and no longer depends on model output.
+                answer = runtime.ask("Tell me about new.html")
         finally:
             runtime._model_used = False
             runtime.close()
 
         self.assertIn("did not run that action", answer)
-        self.assertIn("File creation and editing are not supported", answer)
+        self.assertIn("prepare CMD or allowlisted PowerShell proposals", answer)
         self.assertNotIn('"name"', answer)
 
     def test_filebot_workspace_instructions_are_created_once_and_user_owned(self) -> None:
@@ -1236,6 +1264,8 @@ class PolicyAndParserTests(unittest.TestCase):
                 policy_path.write_text(contents, encoding="utf-8")
                 with self.assertRaises(RuntimeError):
                     PolicyEngine(policy_path)
+
+    @unittest.skipUnless(os.name == "nt", "Explorer / real %SystemRoot% behaviour (Windows only)")
 
     def test_read_only_windows_utility_uses_system32_working_directory(self) -> None:
         with tempfile.TemporaryDirectory(dir=ROOT / "tests") as directory:

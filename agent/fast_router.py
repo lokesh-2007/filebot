@@ -25,19 +25,114 @@ class FastRouter:
     _cmd_prefix = re.compile(
         r"^\s*(?:(?:please|kindly|can you|could you|would you)\s+)?"
         r"(?:cmd(?:\.exe)?|command(?:\s+prompt)?|terminal)\s*[:>]\s*(?P<command>.+?)\s*$",
-        re.I,
+        re.I | re.S,
+    )
+    # Commands typed without a ``cmd:`` prefix must look like one command invocation:
+    # switches, quoted or path-like arguments, or at most one plain word. Words that
+    # also start ordinary sentences ("where is my file", "help me find", "type up my
+    # notes", "set up a plan") therefore stay conversational instead of becoming CMD
+    # proposals. ``echo``, ``set``, ``path``, ``prompt``, ``assoc`` and ``ftype`` need
+    # the explicit ``cmd:`` prefix because their arguments are free text.
+    _ARG = (
+        r"(?:\"[^\"\r\n]+\"|/[A-Za-z?][\w:+-]*|-{1,2}[A-Za-z][\w-]*|[^\s\"]*[\\/.:~][^\s\"]*)"
+    )
+    _NAME = r"[A-Za-z0-9_][\w-]*"
+    _FILLER = (
+        r"(?!(?:is|are|was|were|did|do|does|can|could|should|would|will|the|my|i|me|us|you|"
+        r"to|it|that|this|in|on|at|a|an|with|please|find|up)\b)"
     )
     _bare_cmd = re.compile(
-        r"^\s*(?:dir|cd|tree|type|where|whoami|systeminfo|ipconfig|tasklist|"
-        r"ver|help|echo|cls|mkdir|copy|move|ren|rename|set|assoc|ftype|path|prompt)\b",
+        r"^\s*(?:"
+        rf"(?:dir|tree)(?:\s+{_ARG})*(?:\s+{_FILLER}{_NAME})?"
+        rf"|(?:cd|chdir)(?:\s+(?:{_ARG}|{_FILLER}{_NAME}))?"
+        rf"|(?:whoami|systeminfo|ipconfig|tasklist|ver|cls)(?:\s+{_ARG})*"
+        rf"|where(?:\s+{_ARG})+|where\s+{_FILLER}{_NAME}"
+        rf"|type\s+{_ARG}"
+        rf"|help(?:\s+{_FILLER}{_NAME})?"
+        rf"|(?:copy|move|ren|rename|xcopy)\s+{_ARG}\s+(?:{_ARG}|{_FILLER}{_NAME})"
+        rf"|(?:mkdir|md)\s+(?:{_ARG}|{_FILLER}{_NAME})"
+        r")\s*[?.!]*$",
         re.I,
     )
     _powershell_prefix = re.compile(
         r"^\s*(?:(?:please|kindly|can you|could you|would you)\s+)?"
         r"(?:powershell|pwsh)\s*[:>]\s*(?P<command>.+?)\s*$",
-        re.I,
+        re.I | re.S,
     )
     _summary_request = re.compile(r"\bsummari[sz]e\b", re.I)
+    # ---- staged file operations, undo, numbered results, typed codes ----------------------------
+    # Each pattern needs an unambiguous shape ("move A to B"), so prose such as "copy of my resume,
+    # where is it" or "move my notes to documents" never matches a file operation by accident.
+    _POLITE = r"^\s*(?:(?:please|kindly|can you|could you|would you)\s+)?"
+    _file_op_move = re.compile(_POLITE + r"(?:move|mv)\s+(?P<src>.+?)\s+(?:to|into)\s+(?P<dst>.+?)\s*[.!]*$", re.I)
+    _file_op_copy = re.compile(_POLITE + r"(?:copy|cp)\s+(?P<src>.+?)\s+(?:to|into)\s+(?P<dst>.+?)\s*[.!]*$", re.I)
+    _file_op_rename = re.compile(_POLITE + r"(?:rename|ren)\s+(?P<src>.+?)\s+(?:to|as)\s+(?P<dst>.+?)\s*[.!]*$", re.I)
+    _file_op_mkdir = re.compile(
+        _POLITE + r"(?:create|make|new)\s+(?:a\s+|an\s+|another\s+)?(?:new\s+)?folder\s+"
+        r"(?:(?:called|named)\s+)?(?P<dst>.+?)\s*[.!]*$", re.I)
+    _undo = re.compile(_POLITE + r"(?:undo|revert)(?:\s+(?:that|the\s+last(?:\s+(?:change|action|move|delete))?|last))?\s*[.!]*$", re.I)
+    _typed_code = re.compile(
+        _POLITE + r"(?P<verb>confirm|approve|cancel|reject)\s+(?:(?:move|copy|rename|folder|delete)\s+)?"
+        r"(?P<token>[A-Fa-f0-9]{8})\s*[.!]*$", re.I)
+    _purge_trash = re.compile(
+        _POLITE + r"(?:empty|purge|clear|wipe)\s+(?:(?:the|my|all|filebot'?s?)\s+)*trash(?:\s+(?:folders?|bin|can))?"
+        r"(?:\s+permanently)?\s*[.!]*$", re.I)
+    _list_trash = re.compile(
+        _POLITE + r"(?:show|list|what(?:'s| is)\s+in)\s+(?:(?:the|my)\s+)?trash(?:\s+(?:folders?|bin|can))?\s*[.!]*$",
+        re.I)
+    _ordinal_action = re.compile(
+        _POLITE + r"(?P<verb>open|read|show|delete|remove|trash|summari[sz]e)\s+(?:the\s+)?"
+        r"(?:(?P<word>first|second|third|fourth|fifth|last)(?:\s+(?:one|result|file|match))?"
+        r"|(?:number\s+|#\s*)?(?P<num>\d{1,2})(?:\s+(?:one|result|file|match))?)\s*[.!]*$", re.I)
+    _ordinal_words = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "last": -1}
+
+    def file_op_parts(self, prompt: str) -> tuple[str, str, str] | None:
+        """(op, source, destination) for move / copy / rename / create-folder, else None."""
+        for op, pattern in (("move", self._file_op_move), ("copy", self._file_op_copy),
+                            ("rename", self._file_op_rename)):
+            match = pattern.match(prompt)
+            if match:
+                return op, self._clean_path_text(match.group("src")), self._clean_path_text(match.group("dst"))
+        match = self._file_op_mkdir.match(prompt)
+        if match:
+            return "mkdir", "", self._clean_path_text(match.group("dst"))
+        return None
+
+    @staticmethod
+    def _clean_path_text(text: str) -> str:
+        return text.strip().strip("\"'`").strip()
+
+    def is_undo_request(self, prompt: str) -> bool:
+        return bool(self._undo.match(prompt))
+
+    def typed_code(self, prompt: str) -> tuple[str, str] | None:
+        """('confirm' | 'cancel', CODE) for a typed one-time code, else None."""
+        match = self._typed_code.match(prompt)
+        if not match:
+            return None
+        verb = "confirm" if match.group("verb").casefold() in {"confirm", "approve"} else "cancel"
+        return verb, match.group("token").upper()
+
+    def ordinal_action(self, prompt: str) -> tuple[str, int] | None:
+        """(verb, position) for "open 2" / "delete the first one"; position -1 means the last result."""
+        match = self._ordinal_action.match(prompt)
+        if not match:
+            return None
+        verb = match.group("verb").casefold()
+        if verb in {"show"}:
+            verb = "read"
+        elif verb in {"remove", "trash"}:
+            verb = "delete"
+        elif verb.startswith("summar"):
+            verb = "summarize"
+        if match.group("word"):
+            position = self._ordinal_words[match.group("word").casefold()]
+        else:
+            position = int(match.group("num"))
+        if position == 0:
+            return None
+        return verb, position
+
     _confirm_delete = re.compile(r"\bconfirm\s+delete\s+([a-f0-9]{8})\b", re.I)
     _cancel_delete = re.compile(r"\bcancel\s+delete\s+([a-f0-9]{8})\b", re.I)
     _cmd = re.compile(
@@ -55,7 +150,8 @@ class FastRouter:
     )
     _search = re.compile(
         r"\b(?:find|search(?:\s+for)?|locate|look\s+for|look\s+up|"
-        r"track\s+down|where\s+(?:is|are|can\s+i\s+find))\b",
+        r"track\s+down|where\s+(?:is|are|can\s+i\s+find)|"
+        r"where\s+(?:did|do|have)\s+i\s+(?:save|saved|put|store|stored|keep|kept|leave|left))\b",
         re.I,
     )
     _powershell_request = re.compile(
@@ -145,6 +241,12 @@ class FastRouter:
         r"\b(?:read|summari[sz]e|inspect|extract)\b|"
         r"\bwhat(?:'s| is)\s+in\b.{0,100}\.(?:txt|md|pdf|docx)\b|"
         r"\bwhat\s+does\s+.{1,100}\.(?:txt|md|pdf|docx)\s+(?:say|contain|include)\b",
+        re.I,
+    )
+    _filebot_help = re.compile(r"^\s*(?:help|\?)\s*[?.!]*$", re.I)
+    _running_processes = re.compile(
+        r"^\s*(?:(?:list|show|display|what(?:'s| is))\s+(?:me\s+)?(?:the\s+)?(?:running\s+)?(?:processes|tasks)"
+        r"|(?:show|list)\s+running\s+(?:processes|tasks|programs)|what(?:'s| is)\s+running)\s*[?.!]*$",
         re.I,
     )
     _list_folder = re.compile(
@@ -277,6 +379,18 @@ class FastRouter:
         """Keep summary requests model-backed even when the named file is local."""
         return bool(self._summary_request.search(self.normalize_action_typos(prompt)))
 
+    # Words that are valid on their own (CMD built-ins, our own action words) or that are
+    # ordinary English one edit away from an action word. They must never be "corrected":
+    # ``move`` once became ``remove``, which routed a move request to the delete flow.
+    _protected_words = frozenset({
+        "move", "copy", "ren", "rename", "mkdir", "md", "xcopy", "chdir", "set", "path", "prompt",
+        "ver", "cls", "echo", "assoc", "ftype", "systeminfo", "tasklist", "tree", "type", "types",
+        "where", "were", "here", "there", "these", "three", "hell", "hello", "help", "helps",
+        "lost", "last", "list", "dire", "dim", "remote", "removed", "removes", "trashed",
+        "opened", "opens", "shown", "shows", "viewed", "reads", "readme", "writes", "written",
+    })
+    _destructive_words = frozenset({"delete", "remove", "trash"})
+
     @staticmethod
     def _edit_distance(left: str, right: str) -> int:
         """Small Damerau-Levenshtein distance, including one adjacent-key transposition."""
@@ -314,7 +428,7 @@ class FastRouter:
             first += 1
 
         def closest(word: str, candidates: tuple[str, ...]) -> str | None:
-            if len(word) < 3:
+            if len(word) < 3 or word in cls._protected_words or word in candidates:
                 return None
             possible = [candidate for candidate in candidates if abs(len(candidate) - len(word)) <= 2]
             if not possible:
@@ -328,6 +442,12 @@ class FastRouter:
             )
             distance = cls._edit_distance(word, best)
             limit = 2 if len(best) >= 6 and len(word) >= 4 else 1
+            if best in cls._destructive_words:
+                # A destructive verb is only ever restored from a one-keystroke slip that
+                # keeps its first letter ("delte", "delet"), never from a different word.
+                if word[0] != best[0]:
+                    return None
+                limit = 1
             if distance <= limit and SequenceMatcher(None, word, best).ratio() >= 0.64:
                 return best
             return None
@@ -398,6 +518,9 @@ class FastRouter:
             )
             if match:
                 command = match.group("command").strip()
+                # "run command whoami" / "execute the cmd dir": drop the filler noun.
+                command = re.sub(r"^(?:(?:the|this|a)\s+)?(?:cmd(?:\.exe)?\s+)?command\s+(?=\S)", "", command, flags=re.I)
+                command = re.sub(r"^(?:(?:the|this|a)\s+)?cmd(?:\.exe)?\s+(?=\S)", "", command, flags=re.I)
                 if not re.match(r"^(?:me|the|a|an|through|for|by|with|over|on|this|that|it|away|late|fast)\b", command, re.I):
                     return command.strip("`\"'").rstrip("?!") or None
             normalized = self.normalize_action_typos(text)
@@ -405,11 +528,41 @@ class FastRouter:
                 return normalized.rstrip("?!")
         return None
 
+    _approve_words = frozenset({"yes", "yep", "yeah", "y", "ok", "okay", "sure", "approve", "go ahead",
+                                "do it", "confirm", "run it", "yes please"})
+    _reject_words = frozenset({"no", "nope", "n", "cancel", "reject", "deny", "stop", "never mind",
+                               "nevermind", "don't", "do not", "no thanks"})
+
+    def approval_decision(self, prompt: str) -> str | None:
+        """Return "approve" / "reject" for a bare yes/no reply, else None (never guesses from prose)."""
+        word = re.sub(r"[\s?!.,]+$", "", (prompt or "").strip().lower())
+        if word in self._approve_words:
+            return "approve"
+        if word in self._reject_words:
+            return "reject"
+        return None
+
     def route(self, prompt: str) -> str:
         """Route prompt intent; CMD and delete remain behind explicit confirmations."""
         prompt = self.normalize_action_typos(prompt)
         if self._confirm_delete.search(prompt) or self._cancel_delete.search(prompt):
             return "confirm_delete" if self._confirm_delete.search(prompt) else "cancel_delete"
+        if self.typed_code(prompt) is not None:
+            return "typed_code"
+        if self.is_undo_request(prompt):
+            return "undo"
+        if self.ordinal_action(prompt) is not None:
+            return "ordinal"
+        if self.file_op_parts(prompt) is not None:
+            return "file_op"
+        if self._purge_trash.match(prompt):
+            return "purge_trash"
+        if self._list_trash.match(prompt):
+            return "list_trash"
+        if self._filebot_help.search(prompt):
+            return "filebot_help"
+        if self._running_processes.search(prompt):
+            return "processes"
         if self._cmd_prompt_open.search(prompt) or self._cmd_help.search(prompt):
             return "cmd_help"
         if self._action_question.search(prompt):

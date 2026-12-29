@@ -46,6 +46,7 @@ index:
     - .git
     - .venv
     - node_modules
+    - .filebot_trash
   max_file_bytes: 52428800
   max_extracted_chars: 5000000
   max_docx_uncompressed_bytes: 100000000

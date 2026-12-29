@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ConfigTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "%VAR% expansion is Windows syntax")
     def test_shipped_settings_load_and_expand_environment_path(self) -> None:
         settings = load_settings(ROOT / "config" / "settings.yaml")
         self.assertEqual(settings["models"]["ollama"]["model"], "qwen2.5-coder:3b")

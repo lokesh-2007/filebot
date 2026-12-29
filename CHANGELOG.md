@@ -1,6 +1,7 @@
 # Changelog
 
-## Search candidate reliability 0.6.15
+
+## Search candidate reliability 0.6.16
 
 - Ignore stale and empty-path candidates during rank fusion, and count each
   chunk only once per retrieval source so duplicates cannot inflate relevance.
@@ -8,7 +9,133 @@
 - Verification: all 26 retrieval tests passed on local Python 3.13; this is
   focused coverage, not supported-version or live-model release acceptance.
 
+## Command safety, file-name and redaction hardening 0.6.15 — 2026-12-18
+
+- **Command policy hardening.** `config/cmd_policy.yaml` now blocks living-off-the-land and mass-delete
+  commands by their first word: `robocopy`, `xcopy`, `forfiles`, `certutil`, `bitsadmin`, `mshta`,
+  `rundll32`, `regsvr32`, `wscript`, `cscript`, `curl`, `wget`, `wmic`, `cmd`, `start`, `call`, `ftp`,
+  `telnet`, `nc`, `netsh`, `at`, `vssadmin`, `fsutil`, `attrib`. Anchoring to the first word keeps
+  filenames such as `my start.txt` usable.
+- **Rust-compatible policy patterns.** Lookahead was replaced with a consuming `(?:\s|$)`. The Rust
+  loader uses the `regex` crate, which rejects lookaround, so the earlier draft would have broken the
+  Rust policy at load time. A test now forbids lookaround and backreferences in the policy file.
+- **Windows-safe file names (`agent/tools/path_rules.py`).** New and existing folder or file names are
+  refused when they are Windows reserved device names (with or without an extension), contain
+  `< > : " / \ | ? *` or control characters (this also blocks alternate-stream syntax), end in a dot or
+  space, or exceed 255 characters.
+- **Trash names stay within the limit.** Moving a long file to `.filebot_trash` no longer fails when the
+  timestamp prefix pushes the name past 255 characters: the stem is shortened and the extension kept. A
+  free name is checked before the move, so an existing trash entry is never overwritten.
+- **Secret redaction.** Added Google API keys, Slack tokens, JSON Web Tokens, and passwords inside
+  connection URLs (the username is kept).
+- **Shared policy fixtures.** `tests/fixtures/policy_cases.json` holds CMD, PowerShell, filename, and
+  control-character cases for a Python test and a future Rust conformance test.
+- **Test hygiene.** `.gitignore` excludes `tests/tmp*/`, SQLite state, and Rust `target/`. Those temp
+  directories are left behind only when a test run is killed before cleanup.
+- **Known failures carried over (not regressions).** `test_command_runner.StopButtonTests` (Qt setup),
+  `test_file_flows...test_bare_yes_with_nothing_pending_is_not_an_action`, `test_lifecycle` (imports
+  `app.pyw`, which needs `nanobot`), and `test_startup...heavy_model_stack`. The original tree shows the
+  same four on the sandbox used for this release. Verify on Windows.
+- **Tests.** Python suite on Linux: 248 run, 1 failure and 3 errors (all listed above), 9 skipped. The
+  original tree on the same sandbox: 223 run, the same 4 failing. Rust was not compiled (no cargo here).
+
+## v4
+
+- **Empty the trash, with approval.** `empty trash` / `purge trash` never deletes on the first message.
+  It counts the items in every configured root's `.filebot_trash`, states how many items and megabytes
+  will be removed permanently and that this cannot be undone, and stages a one-time `CONFIRM <code>`.
+  Confirmation removes only the top-level entries of those trash folders, and only if the trash still
+  matches the snapshot taken when the purge was staged (names, sizes, modification times). Anything added
+  or changed since then is refused and nothing is removed. Symlinks inside the trash are unlinked, never
+  followed. A purge is recorded in `trash_purge_audit` and is excluded from `undo`.
+- **List the trash (read-only).** `show trash` / `what is in trash` lists the items and their sizes without
+  changing anything.
+- **Routing fix.** The broad delete rule matched "trash" anywhere in a sentence, so "empty trash" would
+  have staged a single-file delete. The purge and list rules now run before it; `trash old.txt` still
+  stages a delete.
+- **Approval words cover purges.** A bare `yes` answers a single pending purge; with several pending
+  changes it refuses to guess, as before.
+- **Tests.** Suite: 258 run, OK, 10 skipped on Linux (was 245). New: `tests/test_trash_purge.py` (13 tests),
+  including mutation-checked guards for the manifest comparison, the trash-only scope, and the confirmation gate.
+
+## v3
+
+
+- **Recoverable deletes moved to `.filebot_trash`.** Confirmed deletes move the unchanged file into
+  `<root>\.filebot_trash` instead of calling the Windows Recycle Bin shell API. The shell call (and its
+  `FOF_NOCONFIRMATION` suppression of the permanent-delete warning) is removed, so there is no
+  Windows-only delete path left to verify. Trash folders are excluded from indexing and search.
+- **Staged move, copy, rename and create-folder.** Natural phrasings ("move report.docx to Documents",
+  "copy notes.txt into Backup", "rename old.txt to new.txt", "create folder Reports") create an audited
+  `file_op_audit` row with a one-time code. Nothing changes until `CONFIRM <code>` (or a bare `yes` when
+  exactly one change is pending). The source's size and mtime and the destination's absence are re-checked
+  at execution time; destinations must be inside configured roots and are never overwritten.
+- **Undo.** `undo` reverses the most recent un-undone change: restores a deleted file from the trash, moves
+  a moved or renamed file back, moves a copy into the trash, or removes an empty folder it created. Each
+  refusal (name reused, folder not empty, original missing) changes nothing.
+- **Numbered results.** After a search or an ambiguous-name list, `open 2`, `read number 3`,
+  `delete the first one`, `summarize 2` act on that item. Out-of-range numbers change nothing.
+- **Typed codes and approval words.** `CONFIRM <code>` / `CANCEL <code>` work for both deletes and file
+  operations. A bare `yes` / `no` answers a single pending file change and refuses to guess when several
+  are waiting; command approvals stay with their approval card.
+- **Output redaction.** `executor/redact.py` removes common secret shapes (password/token/api-key
+  assignments, bearer and authorization headers, PEM private-key blocks, AWS/GitHub/OpenAI-style tokens)
+  from command output before it is stored in `cmd_audit` or shown in chat. Best-effort, not a guarantee.
+- **Routing.** New deterministic rules (`FastRouter.file_op_parts`, `ordinal_action`, `typed_code`,
+  `is_undo_request`) run before the delete and create rules. Prose such as "copy of my resume, where is it"
+  still routes to search, and "move a.txt b.txt" still routes to the CMD proposal path.
+- **Scripts.** `setup.ps1` checks the required prefetch scripts, accepts `-RunTests` to run the full
+  suite, and reminds about `.filebot_trash` and `undo`. `start.ps1` exits with a message instead of
+  starting a second copy when FileBot is already running.
+- **Tests.** Suite: 245 run, OK, 10 skipped on Linux (was 213). New: `tests/test_file_flows.py` (32 tests)
+  covering routing, the staged flows, undo, approval words, numbered results, redaction, and the
+  mutation-checked safety guards.
+
+## Unreleased (next)
+
+- Typed approvals: a bare `yes` / `no` (and `ok`, `sure`, `cancel`, ...) now decides the single pending
+  CMD/PowerShell proposal through the same `PopoverCard._decide` path as the Approve/Reject buttons.
+  The decision words come from `FastRouter.approval_decision`, which only matches whole-message
+  approval words, so prose such as "yes, but first find my notes" is never treated as approval. If more
+  than one command is pending, nothing is decided and the user is asked to click the one they mean.
+  Covered by `ApprovalWordRoutingTests` and `TextApprovalTests`.
+- Suite: 213 run, OK, 10 skipped on Linux (two consecutive runs).
+
+
 ## Unreleased
+
+- Bare `help` (or `?`) now shows FileBot help instead of staging a CMD `help` command for approval.
+  "list running processes" / "what's running" stage `tasklist` for approval instead of listing a folder.
+  Both are routed by `FastRouter` and handled in `ask` and `ask_streaming`; covered by
+  `BareHelpAndProcessRoutingTests`.
+- Test suite fixes for non-Windows runners: Windows-only tests (Explorer folder open, `%SystemRoot%`
+  System32 behaviour, `%VAR%` syntax) are marked `skipUnless(os.name == "nt")`; command-runner tests
+  use a fake `SystemRoot` with stand-in shells; the timeout test's fake process mirrors the runner's
+  polling loop and uses a pid that cannot name a real process group. Linux result: 206 run, OK, 10 skipped.
+
+- Let the user stop an approved CMD/PowerShell command: `CommandRunner.cancel()` and the existing
+  Stop button now end the running command. Timeouts and cancellation terminate the whole process
+  tree (`taskkill /T /F` on Windows, process group elsewhere) instead of only `cmd.exe`, which left
+  children such as `ping -t` running and holding the output pipes. Cancelled commands are audited
+  as failed with exit code 130.
+- Add `tests/test_command_runner.py` (results, single-use claim, unapproved rows, policy and risk
+  rechecks, fail-closed policy/shell/cwd, timeout, cancel, Stop button). It runs the real runner
+  against POSIX `cmd.exe`/`powershell.exe` shims, so it verifies runner logic on Linux only, not
+  Windows CMD behaviour; the process-tree kill on Windows (`taskkill`) is unverified.
+
+- Fix chat routing that mistook ordinary requests for commands: un-prefixed CMD input now
+  needs command-shaped arguments, so "where is my budget file" and "help me find…" are
+  searches or conversation instead of staged `where`/`help` proposals. `echo`, `set`, `path`,
+  `prompt`, `assoc`, and `ftype` require the `cmd:` prefix.
+- Fix a delete-safety routing bug: typo correction rewrote `move` to `remove`, so "move
+  report.docx to Documents" produced a delete confirmation. Valid command words are never
+  rewritten and destructive verbs are only restored from one-keystroke, same-first-letter slips.
+- Stage `run command whoami` as `whoami` (not `command whoami`) and let multi-line `cmd:`
+  input reach the policy so it is refused with a clear "Blocked" message instead of falling
+  through to the model.
+- Repair two stale `test_core` model-path tests and add `tests/test_command_routing.py`
+  (prose false positives, command shapes, typos, move-vs-delete, blocked staging).
+  Verified on Linux only (Python 3.12, offscreen Qt); Windows execution is not covered here.
 
 - Align Rust memory-sensitive context, output, embedding, and indexing batch
   validation with the supported Python profile; use eight as the bounded

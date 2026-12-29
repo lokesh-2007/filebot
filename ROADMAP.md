@@ -6,6 +6,15 @@ as project requirements; a reference document does not override explicit user
 instructions. Python remains the supported desktop app while the Rust port is
 still being validated.
 
+## vNext status (v5)
+
+- Done in code, tested on Linux: command-word policy blocks, Rust-compatible policy patterns, Windows
+  reserved and stream-syntax name rejection, redaction additions, shared policy fixtures.
+- Not done: FTS5 to replace the in-memory BM25 cap (P1); watcher debounce; index skip-unchanged;
+  Rust parity for staged file operations (decision: Python stays primary for vNext).
+- Blocking on Windows: trash-name collisions, junction and reparse-point checks, CMD policy on real
+  `cmd.exe`, DPI pass, and the full `windows-tests.yml` run.
+
 ## Implemented in the supported Python app
 
 - One-prompt resizable chat window, system tray, global hotkey, watchdog watcher,
@@ -132,7 +141,7 @@ still being validated.
   returned text at 12,000 characters. The single chat prompt routes Find to
   local results, creates only new bounded UTF-8 text/source files inside
   configured roots, and stages exact deletes behind a one-time chat confirmation
-  before sending the unchanged file to Windows Recycle Bin. CMD remains
+  before moving the unchanged file into the root's `.filebot_trash` folder. CMD remains
   proposal-only until the separate explicit UI approval action is taken.
 - Chat can list a requested configured folder without model latency; the listing
   enforces root containment, skips links outside allowed roots, and bounds both
@@ -156,18 +165,24 @@ still being validated.
   wording; unmatched phrases remain conversational requests.
 - CMD is reachable from the chat prompt with `cmd: <command>`; “open cmd prompt”
   displays the syntax, a visible **CMD** button inserts the command prefix, and
-  common bare commands such as `dir` are routed directly.
+  bare commands such as `dir`, `ipconfig /all`, `type notes.txt`, or `move a.txt Docs`
+  are routed directly only when they have command-shaped arguments (switches, quoted or
+  path-like values, or one plain word). Sentences that merely start with a CMD word —
+  "where is my budget file", "help me find…", "type up my notes" — stay searches or
+  conversation, and `echo`, `set`, `path`, `prompt`, `assoc`, and `ftype` need `cmd:`.
   Those requests bypass model latency but only stage an auditable, visible
   approval card. Unknown single commands are approval-gated; chained commands,
   shell expansion, destructive terminal deletion, installers, and privileged or
   disk-management operations stay blocked. This is one approved command per
   turn rather than a persistent interactive console. PowerShell keeps its
-  narrower single-cmdlet allowlist. Near-miss corrections cover tested action
+  narrower single-cmdlet allowlist. Near-miss corrections never rewrite valid command words (`move` was once
+  "corrected" to `remove` and reached the delete flow) and restore destructive verbs only
+  from a one-keystroke slip that keeps the first letter. They cover tested action
   words and do not rewrite dotted filenames. The desktop entry point now creates
   and wires the always-on-top robot avatar; the drawing class alone was not
   enough to make it visible in the running app.
 - Delete requests now have a visible exact-path confirmation card with separate
-  Recycle Bin and Cancel actions. File summaries may parse bounded text directly
+  trash and Cancel actions. File summaries may parse bounded text directly
   from one exact configured-root file before indexing catches up; missing,
   ambiguous, unsupported, and over-limit files must return a clear error rather
   than sending that error text to the model as source content. Interactive native

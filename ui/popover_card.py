@@ -11,7 +11,10 @@ from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QFrame, QHBoxLayout, QLa
     QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget)
 
+from agent.fast_router import FastRouter
 from executor.cmd_runner import CommandRunner
+
+_APPROVAL_ROUTER = FastRouter()  # stateless; approval words need no runtime or model
 from agent.tools.file_ops_tool import FileOpsTool
 from storage.db import Database
 
@@ -294,6 +297,10 @@ class PopoverCard(QWidget):
         prompt = self.input.text().strip()
         if not prompt:
             return
+        decision = self._text_approval(prompt)
+        if decision is not None:
+            self.input.clear()
+            return
         self.activity.emit()
         self.input.setEnabled(False)
         self.send_button.setEnabled(False)
@@ -321,6 +328,26 @@ class PopoverCard(QWidget):
         self._request_elapsed_seconds = 0
         self._request_timer.start()
         self._task.start()
+
+    def _text_approval(self, prompt: str) -> bool | None:
+        """Handle a bare yes/no as the decision on the single pending command.
+
+        Returns None when the reply is not an approval word or nothing is pending (normal chat
+        continues). Ambiguous replies with several pending commands are not acted on.
+        """
+        verdict = _APPROVAL_ROUTER.approval_decision(prompt)
+        if verdict is None:
+            return None
+        pending = self.db.pending_commands()
+        if not pending:
+            return None
+        if len(pending) > 1:
+            self.answer.setPlainText(
+                f"{len(pending)} commands are waiting. Click Approve or Reject on the one you mean.")
+            self._refresh_pending()
+            return True
+        self._decide(str(pending[0]["proposal_id"]), verdict == "approve")
+        return True
 
     def _received_delta(self, delta: str) -> None:
         """Batch streamed chunks to keep QTextEdit layout off the token path."""
@@ -461,7 +488,15 @@ class PopoverCard(QWidget):
         self.work_finished.emit()
 
     def cancel_request(self) -> None:
-        """Cancel an in-flight model request without blocking the UI thread."""
+        """Stop the running approved command, or cancel an in-flight model request."""
+        if self._command_task is not None and self._command_task.isRunning():
+            # Only stops the command the user already approved; it never approves anything.
+            if self.runner.cancel():
+                self.stop_button.setEnabled(False)
+                self.answer.setPlainText("Stopping the running command…")
+            else:
+                self.answer.setPlainText("The command already finished.")
+            return
         cancel = getattr(self.runtime, "cancel_pending", None)
         if callable(cancel) and cancel():
             self.stop_button.setEnabled(False)
@@ -546,14 +581,14 @@ class PopoverCard(QWidget):
             card = QFrame()
             box = QVBoxLayout(card)
             details = QLabel(
-                "Confirm moving this exact file to the Windows Recycle Bin?\n"
+                "Confirm moving this exact file to FileBot's .filebot_trash folder? It can be restored with undo.\n"
                 f"File: {row['path']}\nThis confirmation expires automatically."
             )
             details.setTextFormat(Qt.TextFormat.PlainText)
             details.setWordWrap(True)
             box.addWidget(details)
             buttons = QHBoxLayout()
-            confirm = QPushButton("Move to Recycle Bin")
+            confirm = QPushButton("Move to trash")
             cancel = QPushButton("Cancel delete")
             token = str(row["token"])
             path = str(row["path"])
@@ -580,7 +615,7 @@ class PopoverCard(QWidget):
         self.input.setCursorPosition(len(self.input.text()))
 
     def _confirm_pending_delete(self, token: str, path: str) -> None:
-        """Require a visible click before moving the displayed exact file to Recycle Bin."""
+        """Require a visible click before moving the displayed exact file to the trash folder."""
         if self._task is not None and self._task.isRunning():
             return
         self.activity.emit()
@@ -589,7 +624,7 @@ class PopoverCard(QWidget):
         self.cmd_button.setEnabled(False)
         self.stop_button.setEnabled(False)
         self.status_changed.emit("active")
-        self._current_chat_prompt = f"Confirm moving to Recycle Bin: {path}"
+        self._current_chat_prompt = f"Confirm moving to trash: {path}"
         self._current_stream_text = ""
         self._render_chat_transcript("Moving the confirmed file…")
         self.work_started.emit()
@@ -626,6 +661,7 @@ class PopoverCard(QWidget):
     def _start_next_command(self) -> None:
         if not self._command_queue:
             self._command_task = None
+            self._finish_command_controls()
             self._set_request_controls_enabled(True)
             self.work_finished.emit()
             self._refresh_pending()
@@ -633,6 +669,9 @@ class PopoverCard(QWidget):
         proposal_id = self._command_queue.pop(0)
         task = _CommandTask(self.runner, proposal_id)
         self._command_task = task
+        self.stop_button.setToolTip("Stop the running command")
+        self.stop_button.setEnabled(True)
+        self.stop_button.setVisible(True)
         task.done.connect(self._command_received)
         task.start()
 
@@ -649,9 +688,15 @@ class PopoverCard(QWidget):
         if self._command_queue:
             self._start_next_command()
         else:
+            self._finish_command_controls()
             self._refresh_pending()
             self._set_request_controls_enabled(True)
             self.work_finished.emit()
+
+    def _finish_command_controls(self) -> None:
+        self.stop_button.setEnabled(False)
+        self.stop_button.setVisible(False)
+        self.stop_button.setToolTip("Cancel the current local model request")
 
     def _set_request_controls_enabled(self, enabled: bool) -> None:
         """Prevent a second agent request from racing an approved CMD action."""
