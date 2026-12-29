@@ -1,5 +1,14 @@
 # Changelog
 
+## Social chat and installer execution 0.6.19
+
+- Social-only turns use an empty tool registry to reduce prompt overhead.
+- Approved binary Python installs have a bounded five-minute timeout; ordinary
+  commands retain their configured timeout and cancellation remains available.
+- Share the exact installer command recognizer between policy and execution.
+- Focused validation: 103 tests passed with 15 platform-specific skips. No
+  packages were installed and no new live inference latency is claimed.
+
 ## Task-based CMD proposals 0.6.18
 
 - Translate named Python library installs and common system-information tasks
