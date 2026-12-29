@@ -53,6 +53,36 @@ class _FakeCommandProcess:
 
 
 class DatabaseTests(unittest.TestCase):
+    def test_search_indexes_queued_matching_filename_before_background_poll(self) -> None:
+        fresh = self.root / "fresh-fixture.txt"
+        fresh.write_text("A newly created fixture.", encoding="utf-8")
+        other = self.root / "unrelated.txt"
+        other.write_text("Another queued file.", encoding="utf-8")
+        self.db.enqueue_dirty(other, "upsert")
+        self.db.enqueue_dirty(fresh, "upsert")
+
+        class Engine:
+            def __init__(self, db):
+                self.db = db
+
+            def search(self, query, limit):
+                return [dict(row) for row in self.db.search_lexical(query, limit)]
+
+            def upsert(self, *args, **kwargs):
+                pass
+
+            def delete_obsolete(self, *args, **kwargs):
+                pass
+
+            def refresh_lexical_index(self):
+                pass
+
+        engine = Engine(self.db)
+        runtime = BotRuntime({"index": {"roots": [str(self.root)]}}, self.db, engine)
+        results = runtime.search("fresh-fixture")
+        self.assertEqual([row["path"] for row in results], [str(fresh.resolve())])
+        self.assertIsNone(self.db.get_file(other))
+
     def test_exact_unindexed_text_file_can_be_read_before_background_indexing(self) -> None:
         file = self.root / "fresh-note.txt"
         file.write_text("Created moments ago and not yet indexed.", encoding="utf-8")
