@@ -1,5 +1,17 @@
 # Changelog
 
+## Chat request efficiency 0.6.17
+
+- Social-only greetings and acknowledgements skip document retrieval to avoid
+  waiting behind indexing; substantive questions retain grounded file context.
+- Close unstarted model coroutines when their event loop is unavailable.
+- Ignore native desktop build artifacts.
+- Validation: full Python suite passed (286 tests, 16 skipped) before the
+  coroutine cleanup; all 15 chat-context tests passed after that addition.
+- Live isolated two-file Ollama benchmark: first text 42.46 seconds cold and
+  4.79 seconds warm. These are machine-specific measurements, not an SLA;
+  idle model unload was not confirmed and full release acceptance remains open.
+
 
 ## Search candidate reliability 0.6.16
 
