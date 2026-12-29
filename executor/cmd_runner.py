@@ -5,6 +5,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -14,6 +15,18 @@ from storage.db import Database
 from executor.redact import redact
 
 _OUTPUT_TAIL_BYTES = 64 * 1024
+
+
+def _package_argv(command: str, base_prefix: str | Path) -> list[str] | None:
+    """Resolve an approved package request without using CMD or PATH lookup."""
+    if not BINARY_PACKAGE_COMMAND.fullmatch(command.strip()):
+        return None
+    interpreter = Path(base_prefix) / "python.exe"
+    if not interpreter.is_file():
+        raise FileNotFoundError(f"Python interpreter is unavailable: {interpreter}")
+    package = command.strip().split()[-1]
+    return [str(interpreter), "-m", "pip", "install", "--user",
+            "--only-binary=:all:", "--", package]
 
 
 def _read_output_tail(stream: object, limit: int = _OUTPUT_TAIL_BYTES) -> bytes:
@@ -110,7 +123,17 @@ class CommandRunner:
             self.package_timeout if shell == "cmd" and BINARY_PACKAGE_COMMAND.fullmatch(command.strip())
             else self.timeout
         )
-        if shell == "powershell":
+        if shell == "cmd" and BINARY_PACKAGE_COMMAND.fullmatch(command.strip()):
+            try:
+                argv = _package_argv(command, sys.base_prefix)
+                assert argv is not None
+            except (OSError, ValueError) as exc:
+                message = str(exc)
+                self.db.finish_command(proposal_id, 127, "", message)
+                return 127, "", message[-4000:]
+            executable = Path(argv[0])
+            external_read_only = False
+        elif shell == "powershell":
             executable = system32 / "WindowsPowerShell" / "v1.0" / "powershell.exe"
             argv = [str(executable), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]
             external_read_only = False
