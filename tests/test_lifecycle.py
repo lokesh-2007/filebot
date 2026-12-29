@@ -464,8 +464,9 @@ class LifecycleTests(unittest.TestCase):
         class FakeEngine:
             refreshed = False
 
-            def refresh_file_signal(self) -> None:
+            def refresh_file_signal(self, path: str) -> None:
                 self.refreshed = True
+                self.path = path
 
         class FakeDatabase:
             def pending_commands(self):
@@ -484,6 +485,7 @@ class LifecycleTests(unittest.TestCase):
         card._record_feedback("up")
 
         self.assertTrue(engine.refreshed)
+        self.assertEqual(engine.path, "C:/docs/selected.md")
         self.assertIn("Feedback saved", card.answer.toPlainText())
         card.close()
 
