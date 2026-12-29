@@ -5,6 +5,10 @@ import re
 from pathlib import Path
 
 MAX_COMMAND_LENGTH = 4096
+BINARY_PACKAGE_COMMAND = re.compile(
+    r"python -m pip install --user --only-binary=:all: -- [a-z0-9][a-z0-9._-]{0,99}",
+    re.IGNORECASE,
+)
 
 
 class PolicyEngine:
@@ -62,10 +66,7 @@ class PolicyEngine:
         patterns = self.patterns if shell == "cmd" else self.powershell_patterns
         # Explicit opt-in for this single installer shape. No URLs, flags,
         # source builds or command composition can enter through the package name.
-        if shell == "cmd" and self.package_install_enabled and re.fullmatch(
-            r"python -m pip install --user --only-binary=:all: -- [a-z0-9][a-z0-9._-]{0,99}",
-            value, re.IGNORECASE,
-        ):
+        if shell == "cmd" and self.package_install_enabled and BINARY_PACKAGE_COMMAND.fullmatch(value):
             return "gated"
         for pattern in patterns["blocked"]:
             if pattern.search(value):
