@@ -257,6 +257,28 @@ class ChatContextTests(unittest.TestCase):
         self.assertGreaterEqual(runtime._last_request_timings["retrieval_seconds"], 0.0)
         preflight.assert_not_called()
 
+    def test_social_only_turn_does_not_wait_for_the_index(self) -> None:
+        from unittest.mock import Mock
+        engine = Mock()
+        engine.search.side_effect = AssertionError("A greeting must not search the corpus")
+        runtime = BotRuntime({"index": {}}, object(), engine)
+        runtime.bot = object()
+        for greeting in ("Hi!", "  THANK YOU. ", "good morning"):
+            intent, prompt = runtime._prepare_prompt(greeting)
+            self.assertEqual(intent, "chat")
+            self.assertIn(greeting, prompt)
+        engine.search.assert_not_called()
+
+    def test_request_rejected_after_sleep_closes_unstarted_coroutine(self) -> None:
+        import inspect
+        async def request():
+            raise AssertionError("An inactive runtime cannot execute the request")
+        runtime = BotRuntime({"index": {}}, object(), None)
+        coroutine = request()
+        with self.assertRaisesRegex(RuntimeError, "event loop is not running"):
+            runtime._run_async(coroutine)
+        self.assertEqual(inspect.getcoroutinestate(coroutine), inspect.CORO_CLOSED)
+
     def test_chat_stays_available_when_local_retrieval_fails(self) -> None:
         class Engine:
             def search(self, *_args, **_kwargs):
