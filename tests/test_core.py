@@ -53,6 +53,13 @@ class _FakeCommandProcess:
 
 
 class DatabaseTests(unittest.TestCase):
+    def test_exact_unindexed_text_file_can_be_read_before_background_indexing(self) -> None:
+        file = self.root / "fresh-note.txt"
+        file.write_text("Created moments ago and not yet indexed.", encoding="utf-8")
+        runtime = BotRuntime({"index": {"roots": [str(self.root)]}}, self.db, None)
+        answer = runtime._read_explicit_target("read fresh-note.txt", allow_unindexed=True)
+        self.assertIn("Created moments ago", answer)
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(dir=ROOT / "tests")
         self.addCleanup(self.temp.cleanup)
@@ -693,7 +700,7 @@ class DatabaseTests(unittest.TestCase):
         runtime.bot = bot
         full_registry = bot._loop.tools
         runtime._tool_registries = {
-            "chat": Registry(["list_files", "read_file", "search_files"]),
+            "chat": Registry(["search_files"]),
             "search": Registry(["search_files"]),
             "open": Registry(["open_file", "read_file", "search_files"]),
             "read": Registry(["list_files", "read_file", "search_files"]),
@@ -734,7 +741,7 @@ class DatabaseTests(unittest.TestCase):
                 runtime.close()
 
         self.assertEqual(bot.seen_tools, [
-            ["list_files", "read_file", "search_files"],
+            ["search_files"],
             ["open_file", "read_file", "search_files"],
             ["list_files", "read_file", "search_files"], ["propose_cmd"], ["propose_powershell"],
             ["list_files"], ["create_file", "list_files", "read_file", "search_files"],
