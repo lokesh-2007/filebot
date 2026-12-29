@@ -1,5 +1,17 @@
 # Changelog
 
+## Feedback, fresh reads, and chat budget 0.6.21
+
+- Pass the selected file path when refreshing search feedback; votes now update
+  live ranking without the missing-argument error.
+- Allow bounded exact-file reads inside configured roots before background
+  indexing finishes, using the existing safe direct parser.
+- Reduce the general-chat tool list and retrieved context budget to fit the
+  small local model more reliably.
+- Change the default hotkey to Ctrl+Alt+F12 to avoid the observed collision.
+- Targeted regression run: 122 tests passed. Search discovery still depends on
+  indexing; local generated summaries remain subject to CPU model latency.
+
 ## Resolved Python installer execution 0.6.20
 
 - Execute approved Python package proposals with the base interpreter's
