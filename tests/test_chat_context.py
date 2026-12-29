@@ -121,6 +121,9 @@ class ChatContextTests(unittest.TestCase):
         self.assertEqual(router.route("open cmmnd promt"), "cmd_help")
         self.assertEqual(router.route("open cmd promppt"), "cmd_help")
         self.assertEqual(router.route("cmd"), "cmd_help")
+        self.assertEqual(router.route("powershell help"), "powershell_help")
+        self.assertIn("PowerShell requests go through this chat",
+                      BotRuntime({"index": {}}, object(), None).ask("powershell help"))
         self.assertEqual(router.route("cmd: dir"), "cmd")
         self.assertEqual(router.command_text("cmd: dir"), "dir")
         self.assertEqual(router.command_text("cmd: dri"), "dir")
