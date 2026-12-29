@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from agent.fast_router import FastRouter
+from agent.task_commands import command_for_task
 from agent.ollama_tool_bridge import install_ollama_tool_bridge
 from agent.tools.cmd_proposal_tool import ProposeCmdTool, ProposePowerShellTool
 from agent.tools.file_ops_tool import FileOpsTool, manifest_fingerprint, purge_trash, trash_manifest
@@ -1208,6 +1209,9 @@ class BotRuntime:
 
     def ask(self, prompt: str) -> str | list[dict[str, Any]]:
         """Route explicit local file actions before starting the LLM runtime."""
+        task_command = command_for_task(prompt)
+        if task_command:
+            return self._stage_explicit_shell_command("cmd: " + task_command, shell="cmd")
         intent = self.router.route(prompt)
         handled = self._handle_file_intent(intent, prompt)
         if handled is not None:
@@ -1278,6 +1282,9 @@ class BotRuntime:
     def ask_streaming(self, prompt: str, on_delta: Any) -> str | list[dict[str, Any]]:
         """Stream a conversational answer grounded in relevant indexed files."""
         request_started = time.perf_counter()
+        task_command = command_for_task(prompt)
+        if task_command:
+            return self._stage_explicit_shell_command("cmd: " + task_command, shell="cmd")
         intent = self.router.route(prompt)
         handled = self._handle_file_intent(intent, prompt)
         if handled is not None:
