@@ -22,6 +22,10 @@ class FastRouter:
         re.I,
     )
     _cmd_help = re.compile(r"^\s*(?:cmd(?:\.exe)?|command\s+prompt|terminal)\s*[?.!]*$", re.I)
+    _shell_help_request = re.compile(
+        r"^\s*(?:(?:show|open)\s+)?(?P<shell>cmd|powershell|pwsh)\s+help\s*[?.!]*$",
+        re.I,
+    )
     _cmd_prefix = re.compile(
         r"^\s*(?:(?:please|kindly|can you|could you|would you)\s+)?"
         r"(?:cmd(?:\.exe)?|command(?:\s+prompt)?|terminal)\s*[:>]\s*(?P<command>.+?)\s*$",
@@ -563,6 +567,9 @@ class FastRouter:
             return "filebot_help"
         if self._running_processes.search(prompt):
             return "processes"
+        shell_help = self._shell_help_request.match(prompt)
+        if shell_help:
+            return "cmd_help" if shell_help["shell"].casefold() == "cmd" else "powershell_help"
         if self._cmd_prompt_open.search(prompt) or self._cmd_help.search(prompt):
             return "cmd_help"
         if self._action_question.search(prompt):
