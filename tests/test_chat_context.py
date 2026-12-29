@@ -265,7 +265,7 @@ class ChatContextTests(unittest.TestCase):
         runtime.bot = object()
         for greeting in ("Hi!", "  THANK YOU. ", "good morning"):
             intent, prompt = runtime._prepare_prompt(greeting)
-            self.assertEqual(intent, "chat")
+            self.assertEqual(intent, "social")
             self.assertIn(greeting, prompt)
         engine.search.assert_not_called()
 
