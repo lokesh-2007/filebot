@@ -48,7 +48,7 @@ emit JSON that imitates a tool call, or claim an action succeeded unless the
 tool actually ran. If a request needs an unavailable action, say so clearly.
 All CMD and PowerShell execution requires the user's separate Approve click.
 """
-_CHAT_CONTEXT_CHAR_BUDGET = 6000
+_CHAT_CONTEXT_CHAR_BUDGET = 2500
 _OLLAMA_READY_CACHE_SECONDS = 90
 _CHAT_STYLE_GUIDANCE = (
     "\n\nReply in a natural, helpful conversational voice. Answer the main point first. "
@@ -394,7 +394,7 @@ class BotRuntime:
         for intent, names in {
             # A normal conversation can consult the user's indexed files too.
             # CMD proposals remain isolated behind the command intent and UI gate.
-            "chat": {"search_files", "read_file", "list_files"},
+            "chat": {"search_files"},
             "social": set(),
             "search": {"search_files"},
             "open": {"open_file", "search_files", "read_file"},
@@ -712,9 +712,9 @@ class BotRuntime:
         return f"Opened {matches[0]['path']}"
 
     def _read_explicit_target(
-        self, prompt: str, *, max_chars: int = 12_000, allow_unindexed_summary: bool = False,
+        self, prompt: str, *, max_chars: int = 12_000, allow_unindexed: bool = False,
     ) -> str | list[dict[str, Any]] | None:
-        """Read an explicitly named indexed file without guessing ambiguous paths."""
+        """Read an exact file; optionally parse a bounded file before indexing."""
         target = self.router.open_target(prompt)
         if target is None:
             return None
@@ -737,7 +737,7 @@ class BotRuntime:
             # find_indexed_by_name already filters to indexed records.
             matches = self.db.find_indexed_by_name(target)
         if not matches:
-            if allow_unindexed_summary:
+            if allow_unindexed:
                 candidates: dict[str, Path] = {}
                 for root in file_ops.roots or []:
                     try:
@@ -1253,7 +1253,7 @@ class BotRuntime:
         if intent == "read":
             result = self._read_explicit_target(
                 prompt, max_chars=6_000 if self.router.is_summary_request(prompt) else 12_000,
-                allow_unindexed_summary=self.router.is_summary_request(prompt),
+                allow_unindexed=True,
             )
             if self.router.is_summary_request(prompt):
                 if isinstance(result, list):
@@ -1326,7 +1326,7 @@ class BotRuntime:
         if intent == "read":
             result = self._read_explicit_target(
                 prompt, max_chars=6_000 if self.router.is_summary_request(prompt) else 12_000,
-                allow_unindexed_summary=self.router.is_summary_request(prompt),
+                allow_unindexed=True,
             )
             if self.router.is_summary_request(prompt):
                 if isinstance(result, list):
