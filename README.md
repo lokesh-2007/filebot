@@ -1,4 +1,4 @@
-# FileBot 0.6.16
+# FileBot 0.6.17
 
 FileBot is a local Windows file assistant with one resizable chat window for indexed-file search, reading, summaries, and bounded file actions. Find, create, read, summarize, open, and delete requests all start in the same prompt box. The process stays in the system tray with a global hotkey while heavyweight retrieval and chat resources load on demand and unload after idle.
 
