@@ -1,5 +1,15 @@
 # Changelog
 
+## Immediate queued filename search 0.6.22
+
+- On a single-term search miss, index up to three already queued files whose
+  filenames match the term, then retry search. Other queued files remain for
+  background indexing. This helps files created moments before a search.
+- Show elapsed local-model progress for summaries and drafted content.
+- Answer `powershell help` locally so it cannot stall on a model request.
+- Search can still wait for large matching files, and cold model generation
+  remains hardware dependent; the UI can cancel it.
+
 ## Feedback, fresh reads, and chat budget 0.6.21
 
 - Pass the selected file path when refreshing search feedback; votes now update
