@@ -1,5 +1,13 @@
 # Changelog
 
+## Search candidate reliability 0.6.15
+
+- Ignore stale and empty-path candidates during rank fusion, and count each
+  chunk only once per retrieval source so duplicates cannot inflate relevance.
+- Return no results for nonpositive fusion limits.
+- Verification: all 26 retrieval tests passed on local Python 3.13; this is
+  focused coverage, not supported-version or live-model release acceptance.
+
 ## Unreleased
 
 - Align Rust memory-sensitive context, output, embedding, and indexing batch

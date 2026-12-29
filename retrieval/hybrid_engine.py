@@ -149,10 +149,20 @@ class HybridEngine:
         dense_ids: list[str], lexical_ids: list[str], rows: list[Any], limit: int, *, k: int = 60,
     ) -> list[dict[str, Any]]:
         """Fuse ranked chunk IDs and attach their stored source metadata."""
+        if limit <= 0:
+            return []
+        if k < 0:
+            raise ValueError("RRF k must be non-negative")
         scores: dict[str, float] = {}
-        lookup = {str(row["chunk_id"]): row for row in rows}
+        lookup = {str(row["chunk_id"]): row for row in rows if row["path"]}
         for ranking in (dense_ids, lexical_ids):
-            for rank, chunk_id in enumerate(ranking, 1):
+            seen: set[str] = set()
+            rank = 0
+            for chunk_id in ranking:
+                if chunk_id not in lookup or chunk_id in seen:
+                    continue
+                seen.add(chunk_id)
+                rank += 1
                 scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (k + rank)
         results: list[dict[str, Any]] = []
         adjusted: list[tuple[str, float]] = []

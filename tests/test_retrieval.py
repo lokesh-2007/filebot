@@ -18,6 +18,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReciprocalRankFusionTests(unittest.TestCase):
+    def test_stale_and_duplicate_candidates_do_not_consume_result_slots(self) -> None:
+        rows = [
+            {"chunk_id": key, "path": f"{key}.txt", "snippet": key,
+             "page_or_line": None, "heading": None}
+            for key in ("a", "b")
+        ]
+        results = HybridEngine.reciprocal_rank_fusion(
+            ["stale", "a", "a", "b"], ["b"], rows, 2,
+        )
+        self.assertEqual([item["path"] for item in results], ["b.txt", "a.txt"])
+        self.assertAlmostEqual(results[1]["score"], 1 / 61)
+
+    def test_nonpositive_result_limit_returns_no_results(self) -> None:
+        row = {"chunk_id": "a", "path": "a.txt", "snippet": "a",
+               "page_or_line": None, "heading": None}
+        for limit in (0, -1):
+            self.assertEqual(HybridEngine.reciprocal_rank_fusion(
+                ["a"], [], [row], limit,
+            ), [])
+
     def test_large_corpus_uses_bounded_sqlite_fallback_instead_of_bm25_memory(self) -> None:
         row = {"chunk_id": "older", "path": "older.txt", "file_name": "older.txt",
                "snippet": "The older project contains the target phrase.",
