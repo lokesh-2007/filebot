@@ -395,6 +395,7 @@ class BotRuntime:
             # A normal conversation can consult the user's indexed files too.
             # CMD proposals remain isolated behind the command intent and UI gate.
             "chat": {"search_files", "read_file", "list_files"},
+            "social": set(),
             "search": {"search_files"},
             "open": {"open_file", "search_files", "read_file"},
             "read": {"search_files", "read_file", "list_files"},
@@ -459,7 +460,7 @@ class BotRuntime:
             prompt += context
             self._last_request_timings["retrieval_seconds"] = time.perf_counter() - retrieval_started
         prompt += _CHAT_STYLE_GUIDANCE
-        return intent, prompt
+        return "social" if social_only and intent == "chat" else intent, prompt
 
     @staticmethod
     def _format_local_file_context(hits: list[dict[str, Any]]) -> str:
