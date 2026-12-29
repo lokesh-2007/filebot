@@ -1,5 +1,12 @@
 # Changelog
 
+## Resolved Python installer execution 0.6.20
+
+- Execute approved Python package proposals with the base interpreter's
+  absolute path and argument list, avoiding CMD and PATH resolution.
+- Fail with an audited error if the interpreter is unavailable.
+- Focused package and runner tests passed (18 tests, 15 platform skips).
+
 ## Social chat and installer execution 0.6.19
 
 - Social-only turns use an empty tool registry to reduce prompt overhead.
