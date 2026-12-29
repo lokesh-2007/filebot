@@ -1,5 +1,14 @@
 # Changelog
 
+## Task-based CMD proposals 0.6.18
+
+- Translate named Python library installs and common system-information tasks
+  directly into approval proposals, avoiding model latency for these requests.
+- Add an explicit configurable binary-only, current-user Python installation
+  exception. Arbitrary pip commands remain blocked; no installs were executed
+  during development. Rust installer parity remains open.
+- Add regression checks for task translation and shell-syntax rejection.
+
 ## Chat request efficiency 0.6.17
 
 - Social-only greetings and acknowledgements skip document retrieval to avoid
