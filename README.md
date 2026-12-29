@@ -1,9 +1,9 @@
-# FileBot 0.6.21
+# FileBot 0.6.22
 
 Describe supported tasks directly: `install pandas`, `install requests library`,
 `show my ip address`, or `show system information`. FileBot stages the command
 immediately for approval without calling the model. Package installs target the
-the base Python interpreter used by FileBot, use its current-user package directory, and accept
+base Python interpreter used by FileBot, use its current-user package directory, and accept
 binary distributions only. They require internet access and may fail if pip,
 Python, or a compatible wheel is unavailable. Review the package name before
 approving. Disable `allow_binary_python_packages` in the command policy to turn
