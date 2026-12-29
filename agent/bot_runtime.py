@@ -187,8 +187,15 @@ class BotRuntime:
         """Run a coroutine on Nanobot's persistent loop from a UI worker thread."""
         loop = self._async_loop
         if loop is None or not loop.is_running():
+            if asyncio.iscoroutine(coroutine):
+                coroutine.close()
             raise RuntimeError("Nanobot event loop is not running")
-        future = asyncio.run_coroutine_threadsafe(coroutine, loop)
+        try:
+            future = asyncio.run_coroutine_threadsafe(coroutine, loop)
+        except Exception:
+            if asyncio.iscoroutine(coroutine):
+                coroutine.close()
+            raise
         with self._future_lock:
             self._active_future = future
         try:
@@ -423,7 +430,13 @@ class BotRuntime:
             prompt = (f"The user is asking for a {shell} action. Never execute commands or use any shell directly. "
                       f"If the request is supported by the policy, call {tool_name} with one command and a short reason. "
                       "The application requires a separate explicit UI approval before execution. User request: " + prompt)
-        if include_retrieval and intent in {"chat", "search", "open", "read", "create"}:
+        # Social-only turns cannot benefit from document evidence. Avoid waiting
+        # for the index lock or embedding a greeting while indexing is active.
+        social_only = prompt.strip().casefold().rstrip(".!? ") in {
+            "hi", "hello", "hey", "thanks", "thank you", "good morning",
+            "good afternoon", "good evening", "good night", "bye", "goodbye",
+        }
+        if include_retrieval and not social_only and intent in {"chat", "search", "open", "read", "create"}:
             retrieval_started = time.perf_counter()
             try:
                 hits = self.engine.search(prompt, 8)
