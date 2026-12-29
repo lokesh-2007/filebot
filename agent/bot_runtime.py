@@ -1229,6 +1229,8 @@ class BotRuntime:
             return self._stage_explicit_shell_command("cmd: tasklist", shell="cmd") or self._filebot_help()
         if intent == "cmd_help":
             return self._shell_help("cmd")
+        if intent == "powershell_help":
+            return self._shell_help("powershell")
         if intent == "cmd":
             result = self._stage_explicit_shell_command(prompt, shell="cmd")
             if result is not None:
@@ -1302,6 +1304,8 @@ class BotRuntime:
             return self._stage_explicit_shell_command("cmd: tasklist", shell="cmd") or self._filebot_help()
         if intent == "cmd_help":
             return self._shell_help("cmd")
+        if intent == "powershell_help":
+            return self._shell_help("powershell")
         if intent == "cmd":
             result = self._stage_explicit_shell_command(prompt, shell="cmd")
             if result is not None:
@@ -1388,8 +1392,14 @@ class BotRuntime:
             self._maybe_unload_managed_model_for_memory()
 
     def search(self, query: str) -> list[dict[str, Any]]:
-        """Return indexed matches immediately; queue draining stays in background."""
+        """Search indexed files, indexing a few queued filename matches on misses."""
         results = self.engine.search(query, 20)
+        if not results and len(query.strip().split()) == 1 and len(query.strip()) <= 64:
+            try:
+                if self.indexer.drain_matching_filename(query, limit=3):
+                    results = self.engine.search(query, 20)
+            except Exception:
+                log.exception("Could not index queued filename match during search")
         self._last_results = [str(row["path"]) for row in results if row.get("path")]
         return results
 
