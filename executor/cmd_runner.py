@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from executor.policy_engine import PolicyEngine
+from executor.policy_engine import PolicyEngine, BINARY_PACKAGE_COMMAND
 from storage.db import Database
 from executor.redact import redact
 
@@ -34,10 +34,14 @@ class CommandRunner:
     """Execute one explicitly approved audit row with bounded runtime/output."""
     def __init__(self, db: Database, timeout: int = 30,
                  policy_path: str | Path | None = None,
-                 system_root: str | Path | None = None) -> None:
+                 system_root: str | Path | None = None,
+                 package_timeout: int = 300) -> None:
         if timeout <= 0:
             raise ValueError("timeout must be positive")
         self.db, self.timeout = db, timeout
+        if not 1 <= package_timeout <= 900:
+            raise ValueError("package_timeout must be between 1 and 900 seconds")
+        self.package_timeout = package_timeout
         self.policy_path = Path(policy_path) if policy_path else Path(__file__).resolve().parents[1] / "config" / "cmd_policy.yaml"
         # ``system_root`` is a test seam: production always resolves %SystemRoot%.
         self._system_root = str(system_root) if system_root is not None else None
@@ -102,6 +106,10 @@ class CommandRunner:
             return 126, "", message
 
         command = str(row["command"])
+        request_timeout = (
+            self.package_timeout if shell == "cmd" and BINARY_PACKAGE_COMMAND.fullmatch(command.strip())
+            else self.timeout
+        )
         if shell == "powershell":
             executable = system32 / "WindowsPowerShell" / "v1.0" / "powershell.exe"
             argv = [str(executable), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command]
@@ -151,7 +159,7 @@ class CommandRunner:
                 )
                 readers.append(reader)
                 reader.start()
-            deadline = time.monotonic() + self.timeout
+            deadline = time.monotonic() + request_timeout
             timed_out = False
             while True:
                 remaining = deadline - time.monotonic()
@@ -176,7 +184,7 @@ class CommandRunner:
             stdout = output.get("stdout", b"").decode("utf-8", errors="replace")
             stderr = output.get("stderr", b"").decode("utf-8", errors="replace")
             if timed_out:
-                stderr = f"Command timed out after {self.timeout}s" + (f"\n{stderr}" if stderr else "")
+                stderr = f"Command timed out after {request_timeout}s" + (f"\n{stderr}" if stderr else "")
             elif cancelled:
                 stderr = "Command stopped by the user" + (f"\n{stderr}" if stderr else "")
         except OSError as exc:
